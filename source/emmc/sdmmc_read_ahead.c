@@ -617,11 +617,24 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
     if (read_ahead.mapping.dma && read_ahead.mapping.das != das)
         stream_reset();
 
-    bool sequential = stream.expect == sector;
-    stream.run = sequential ? MIN(stream.run + blocks, StreamRunIn) : 0;
-    stream.expect = (u64)sector + blocks;
+    /* FAT lookups and other small reads elsewhere must not end a stream.
+       A request continues it if it lands in buffered or in-flight data or
+       just past the last read. Small unrelated reads leave it alone. */
+    u64 end = (u64)sector + blocks;
+    bool inflight_hit = stream.inflight && sector >= stream.inflight_first &&
+        sector < (u64)stream.inflight_first + StreamHalfBlocks;
+    bool near = stream.expect != ~0ull && sector >= stream.expect &&
+        sector - stream.expect < StreamHalfBlocks;
+    if (near || inflight_hit || stream_covered(sector, blocks)) {
+        stream.run = MIN(stream.run + blocks, StreamRunIn);
+        stream.expect = MAX(stream.expect == ~0ull ? 0 : stream.expect, end);
+    } else if (blocks >= StreamMinRequest) {
+        stream.run = 0;
+        stream.expect = end;
+    }
 
-    bool streaming = stream.run >= StreamRunIn && blocks >= StreamMinRequest;
+    bool streaming = stream.run >= StreamRunIn && blocks >= StreamMinRequest &&
+        stream.expect == end;
     if (!stream_covered(sector, blocks)) {
         sdmmc_read_ahead_quiesce();
         if (!stream_covered(sector, blocks)) {

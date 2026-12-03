@@ -130,6 +130,17 @@ int main(void)
        background reads, which stay up to 2 MiB ahead of the reader. */
     assert(plain_reads == 2 && pending && served_while_pending >= 20);
 
+    /* Small FAT-style reads elsewhere do not break a running stream. */
+    stream_reset();
+    for (u32 s = 10000; s < 10000 + 4096; s += 1024) fs_read(s, 1024);
+    unsigned plain_before = plain_reads;
+    for (u32 s = 10000 + 4096; s < 10000 + 16384; s += 1024) {
+        fs_read(100 + s % 64, 8);
+        fs_read(s, 1024);
+    }
+    /* Only the small side reads went direct. */
+    assert(plain_reads - plain_before == 12);
+
     /* A random read waits for the background read and goes direct. */
     unsigned before = plain_reads;
     fs_read(123, 8);   /* not buffered: waits, then reads directly */
