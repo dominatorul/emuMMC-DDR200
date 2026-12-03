@@ -144,6 +144,20 @@ int main(void)
     /* Only the small side reads went direct. */
     assert(plain_reads - plain_before == 12);
 
+    /* 32-80 KiB metadata reads elsewhere neither break the stream nor
+       waste buffered data. */
+    stream_reset();
+    for (u32 s = 20000; s < 20000 + 4096; s += 1024) fs_read(s, 1024);
+    plain_before = plain_reads;
+    u32 meta = 1000;
+    for (u32 s = 20000 + 4096; s < 20000 + 16384; s += 1024) {
+        fs_read(meta, 64);
+        fs_read(meta + 64, 96);
+        meta += 1000;
+        fs_read(s, 1024);
+    }
+    assert(plain_reads - plain_before == 24);
+
     /* A random read waits for the background read and goes direct. */
     unsigned before = plain_reads;
     fs_read(123, 8);   /* not buffered: waits, then reads directly */

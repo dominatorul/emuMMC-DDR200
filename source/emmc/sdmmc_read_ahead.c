@@ -455,12 +455,13 @@ static struct {
     u8 inflight_half;
     u32 inflight_first;
     u64 inflight_at;
-    u64 expect;
-    u32 run;
+    /* Up to four sequential readers. Only the active one prefetches. */
+    struct { u64 expect, seen; u32 run; } readers[4];
+    int active;
     u32 failures;
     u64 paused_until;
     u64 last_wait_us;
-} stream = {.expect = ~0ull};
+} stream = {.active = -1};
 
 static void stream_drop(stream_half_t *half)
 {
@@ -512,8 +513,8 @@ static void stream_reset(void)
     sdmmc_read_ahead_quiesce();
     stream_drop(&stream.half[0]);
     stream_drop(&stream.half[1]);
-    stream.run = 0;
-    stream.expect = ~0ull;
+    memset(stream.readers, 0, sizeof(stream.readers));
+    stream.active = -1;
 }
 
 static void stream_invalidate(u32 sector, u32 blocks)
@@ -644,32 +645,56 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
     if (read_ahead.mapping.dma && read_ahead.mapping.das != das)
         stream_reset();
 
-    /* FAT lookups and other small reads elsewhere must not end a stream.
-       A request continues it if it lands in buffered or in-flight data or
-       just past the last read. Small unrelated reads leave it alone. */
+    /* Metadata and other reads elsewhere must not end a stream. A request
+       continues a reader if it lands just past its last read (within
+       1 MiB past for the active reader), or in data buffered or in flight for the active reader.
+       Other requests start a new reader in the oldest slot. A reader takes
+       over the window only after 256 KiB of adjacent reads. */
     u64 end = (u64)sector + blocks;
+    u64 now = get_tmr_us();
+    u8 flags = 0;
+    int match = -1;
+    for (int i = 0; i < 4; ++i) {
+        u64 expect = stream.readers[i].expect;
+        u64 slack = i == stream.active ? StreamHalfBlocks : 1;
+        if (stream.readers[i].seen && sector >= expect && sector - expect < slack) {
+            match = i;
+            if (sector != expect)
+                flags |= DdrStreamSkip;
+            break;
+        }
+    }
     bool inflight_hit = stream.inflight && sector >= stream.inflight_first &&
         sector < (u64)stream.inflight_first + StreamHalfBlocks;
-    bool near = stream.expect != ~0ull && sector >= stream.expect &&
-        sector - stream.expect < StreamHalfBlocks;
-    u8 flags = 0;
-    if (near || inflight_hit || stream_covered(sector, blocks)) {
-        if (near && sector != stream.expect)
-            flags |= DdrStreamSkip;
-        stream.run = MIN(stream.run + blocks, StreamRunIn);
-        stream.expect = MAX(stream.expect == ~0ull ? 0 : stream.expect, end);
-    } else if (blocks >= StreamMinRequest) {
-        flags |= DdrStreamRestart;
-        ddr_trace_stream(DdrStreamRestarts, 1);
-        stream.run = 0;
-        stream.expect = end;
+    if (match < 0 && stream.active >= 0 && (inflight_hit || stream_covered(sector, blocks)))
+        match = stream.active;
+    if (match >= 0) {
+        stream.readers[match].run = MIN(stream.readers[match].run + blocks, StreamRunIn);
+        stream.readers[match].expect = MAX(stream.readers[match].expect, end);
+        stream.readers[match].seen = now;
     } else {
-        flags |= DdrStreamSide;
-        ddr_trace_stream(DdrStreamSideReads, 1);
+        int oldest = 0;
+        for (int i = 1; i < 4; ++i)
+            if (stream.readers[i].seen < stream.readers[oldest].seen && i != stream.active)
+                oldest = i;
+        if (oldest == stream.active)
+            oldest = (oldest + 1) % 4;
+        if (blocks >= StreamMinRequest) {
+            stream.readers[oldest].expect = end;
+            stream.readers[oldest].run = 0;
+            stream.readers[oldest].seen = now;
+            flags |= DdrStreamRestart;
+            ddr_trace_stream(DdrStreamRestarts, 1);
+        } else {
+            flags |= DdrStreamSide;
+            ddr_trace_stream(DdrStreamSideReads, 1);
+        }
     }
 
-    bool streaming = stream.run >= StreamRunIn && blocks >= StreamMinRequest &&
-        stream.expect == end;
+    bool streaming = match >= 0 && stream.readers[match].run >= StreamRunIn &&
+        blocks >= StreamMinRequest && stream.readers[match].expect == end;
+    if (streaming)
+        stream.active = match;
     stream.last_wait_us = 0;
     bool ok;
     if (!stream_covered(sector, blocks)) {

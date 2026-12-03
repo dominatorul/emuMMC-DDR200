@@ -43,6 +43,9 @@ static _Atomic u32 first_wake_failure;
 static _Atomic u32 stream_requests;
 void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us)
 {
+    /* Keep the ring for data reads; small side reads would flush it. */
+    if (flags & DdrStreamSide)
+        return;
     unsigned index = stream_requests++ % (WakeCount * 2);
     sweep_event_t *entry = &history[RuntimeCount + index / 2];
     u64 value = ((u64)sector << 32) | ((u64)MIN(blocks, 0xffffu) << 16) | ((u64)flags << 8) |
