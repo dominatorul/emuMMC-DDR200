@@ -528,17 +528,6 @@ static bool stream_serve(u32 sector, u32 blocks, u8 *out)
     while (left) {
         unsigned index;
         const stream_half_t *half = stream_lookup(at, &index);
-        if (!half)
-            return false;
-        u32 count = MIN(left, half->first + half->blocks - at);
-        at += count;
-        left -= count;
-    }
-    at = sector;
-    left = blocks;
-    while (left) {
-        unsigned index;
-        const stream_half_t *half = stream_lookup(at, &index);
         u32 count = MIN(left, half->first + half->blocks - at);
         memcpy(out, stream_data(index) + (at - half->first) * 512u, count * 512u);
         /* Callers may treat this buffer as DMA output. Put the copy in
@@ -552,16 +541,22 @@ static bool stream_serve(u32 sector, u32 blocks, u8 *out)
     return true;
 }
 
-static void stream_prefetch(sdmmc_storage_t *storage, Handle das, u32 end)
+/* Start the next fill. Halves holding [keep, end) are still being copied
+   out by the caller and are never overwritten. */
+static void stream_prefetch(sdmmc_storage_t *storage, Handle das, u32 keep, u32 end)
 {
     sdmmc_t *host = storage->sdmmc;
-    if (read_ahead.fill_failed || get_tmr_us() < stream.paused_until || !storage->ddr.ready ||
+    if (stream.inflight || read_ahead.fill_failed || get_tmr_us() < stream.paused_until || !storage->ddr.ready ||
         host->handoff_sdma || host->wake_sdma || host->wake_commands || !sdmmc_adma2_supported(host))
         return;
 
     /* Skip past data that is already buffered ahead of the reader. */
     u64 fetch = end;
     bool busy[2] = {false, false};
+    for (unsigned i = 0; i < 2; ++i) {
+        const stream_half_t *half = &stream.half[i];
+        busy[i] = half->blocks && end > half->first && keep < (u64)half->first + half->blocks;
+    }
     for (unsigned pass = 0; pass < 2; ++pass) {
         unsigned index;
         const stream_half_t *half = stream_lookup(fetch, &index);
@@ -593,9 +588,26 @@ static void stream_prefetch(sdmmc_storage_t *storage, Handle das, u32 end)
     stream.inflight_at = get_tmr_us();
 }
 
+static bool stream_covered(u32 sector, u32 blocks)
+{
+    u32 at = sector, left = blocks;
+    while (left) {
+        unsigned index;
+        const stream_half_t *half = stream_lookup(at, &index);
+        if (!half)
+            return false;
+        u32 count = MIN(left, half->first + half->blocks - at);
+        at += count;
+        left -= count;
+    }
+    return true;
+}
+
+/* Entered with the emuMMC locks held but without the lock-time wait, so a
+   background read may still be running. Data in finished halves is served
+   without waiting for it. Every other path waits first. */
 int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 blocks, void *out)
 {
-    sdmmc_read_ahead_quiesce();
     bool usable = out && blocks && storage->has_sector_access && storage->sdmmc->id == SDMMC_1 &&
         (u64)sector + blocks <= storage->sec_cnt && das && sdmmc_get_sd_inserted();
     if (!usable) {
@@ -609,10 +621,20 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
     stream.run = sequential ? MIN(stream.run + blocks, StreamRunIn) : 0;
     stream.expect = (u64)sector + blocks;
 
-    bool ok = stream_serve(sector, blocks, out) || sdmmc_storage_read(storage, sector, blocks, out);
-    if (ok && stream.run >= StreamRunIn && blocks >= StreamMinRequest)
-        stream_prefetch(storage, das, sector + blocks);
-    return ok;
+    bool streaming = stream.run >= StreamRunIn && blocks >= StreamMinRequest;
+    if (!stream_covered(sector, blocks)) {
+        sdmmc_read_ahead_quiesce();
+        if (!stream_covered(sector, blocks)) {
+            bool ok = sdmmc_storage_read(storage, sector, blocks, out);
+            if (ok && streaming)
+                stream_prefetch(storage, das, sector, sector + blocks);
+            return ok;
+        }
+    }
+    /* Keep the card busy: start the next fill before copying out. */
+    if (streaming)
+        stream_prefetch(storage, das, sector, sector + blocks);
+    return stream_serve(sector, blocks, out);
 }
 #endif
 

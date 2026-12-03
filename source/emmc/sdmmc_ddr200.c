@@ -391,7 +391,7 @@ static bool enter_ddr(sdmmc_storage_t *storage, u8 status[64])
        stays at SDR12. The status block uses the preceding signaling. */
     const u32 no_drive_change = 0x00ffffef;
     u32 arg = no_drive_change;
-#ifdef EMUMMC_DDR200_PERF_TRIAL
+#if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_HEKATE_TUNING)
     /* Try the advertised card drive settings while the bus is still SDR. */
     const u8 drives[] = {
 #ifdef EMUMMC_DDR200_DRIVE_C
@@ -773,6 +773,10 @@ bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing)
         (policy->blocks >= track_blocks || policy->busy_us >= track_time);
 #ifdef EMUMMC_DDR200_ADMA_PROBE
     track |= policy->rate == DdrRateFull && ddr_sweep_stale(policy, now);
+#endif
+#ifdef EMUMMC_DDR200_HEKATE_TUNING
+    /* Like Hekate: tune once, retune only after a data error. */
+    track = false;
 #endif
     bool upgrade = !writing && !policy->matrix_active && ddr_should_upgrade(policy, now);
     if (!track && !upgrade && !lower_for_write)

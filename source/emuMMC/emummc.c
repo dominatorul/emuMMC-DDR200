@@ -409,6 +409,11 @@ sdmmc_accessor_t *sdmmc_accessor_get(int mmc_id)
     return _this;
 }
 
+#ifdef EMUMMC_DDR200_STREAM
+/* Thread whose SD read may skip the lock-time wait for a stream read. */
+static volatile uintptr_t stream_defer_thread;
+#endif
+
 void mutex_lock_handler(int mmc_id)
 {
     uintptr_t thread = (uintptr_t)armGetTls();
@@ -421,8 +426,10 @@ void mutex_lock_handler(int mmc_id)
     lock_mutex(nand_mutex);
     ddr_watchdog_phase(thread, DdrOpRunning);
 #ifdef EMUMMC_DDR200_STREAM
-    /* A background stream read may still own SDMMC1. */
-    sdmmc_read_ahead_quiesce();
+    /* A background stream read may still own SDMMC1. Only the SD read
+       hook may defer this wait; it waits itself unless the data is ready. */
+    if (stream_defer_thread != thread)
+        sdmmc_read_ahead_quiesce();
 #endif
 }
 
@@ -731,7 +738,18 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
     {
         if (mmc_id == FS_SDMMC_EMMC || mmc_id == FS_SDMMC_SD)
         {
+#ifdef EMUMMC_DDR200_STREAM
+            if (mmc_id == FS_SDMMC_SD)
+                stream_defer_thread = (uintptr_t)armGetTls();
+            bool prepared = _sdmmc_prepare_io(mmc_id, _this);
+            stream_defer_thread = 0;
+            if (!prepared || (mmc_id == FS_SDMMC_SD && !(native_sd_opened && boot_power_window_closed &&
+                bufSize >= (u64)num_sectors * 512)))
+                sdmmc_read_ahead_quiesce();
+            if (!prepared) {
+#else
             if (!_sdmmc_prepare_io(mmc_id, _this)) {
+#endif
 #ifdef EMUMMC_FORCE_DDR200
                 fatal_abort(Fatal_DdrReassert);
 #endif

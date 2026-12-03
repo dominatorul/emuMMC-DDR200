@@ -105,11 +105,17 @@ static sdmmc_storage_t card = {.sdmmc = &host, .has_sector_access = true, .sec_c
     .ddr = {.ready = true}};
 static u8 out[512 * 1024], expect[512 * 1024];
 
-/* One FS call: lock (finishes any background read), read, unlock. */
+static unsigned served_while_pending;
+
+/* One FS SD read: the lock defers the wait, so a background read may
+   still be running when the stream code is entered. */
 static void fs_read(u32 sector, u32 count)
 {
-    sdmmc_read_ahead_quiesce();
+    bool was_pending = pending;
+    unsigned finished_before = finished;
     assert(sdmmc_stream_read(&card, 1, sector, count, out));
+    if (was_pending && finished == finished_before)
+        ++served_while_pending;
     fill(expect, sector, count);
     assert(!memcmp(out, expect, count * 512));
 }
@@ -122,11 +128,11 @@ int main(void)
         fs_read(s, 1024);
     /* 48 requests: the first two go direct, the other 46 come from 1 MiB
        background reads, which stay up to 2 MiB ahead of the reader. */
-    assert(plain_reads == 2 && issued == 25 && pending);
+    assert(plain_reads == 2 && pending && served_while_pending >= 20);
 
     /* A random read waits for the background read and goes direct. */
     unsigned before = plain_reads;
-    fs_read(123, 8);
+    fs_read(123, 8);   /* not buffered: waits, then reads directly */
     assert(plain_reads == before + 1 && !pending);
 
     /* Restart a stream; a write into buffered data invalidates it. */
