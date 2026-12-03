@@ -228,6 +228,15 @@ int main(void)
     fs_read(8192, 1024);  /* must see the new data */
     fs_read(9216, 1024);
 
+    /* No fill starts while writes are recent; reads go to the card. */
+    unsigned issued_writing = issued;
+    before = plain_reads;
+    for (u32 s = 50000; s < 50000 + 8192; s += 1024) fs_read(s, 1024);
+    assert(issued == issued_writing && plain_reads == before + 8 && !pending);
+    time_us += StreamWriteQuietUs;
+    for (u32 s = 60000; s < 60000 + 8192; s += 1024) fs_read(s, 1024);
+    assert(issued > issued_writing);
+
     /* Unaligned sequential sizes straddle both halves. */
     stream_reset();
     for (u32 s = 20000; s < 20000 + 40 * 300; s += 300) fs_read(s, 300);
@@ -272,6 +281,6 @@ int main(void)
     sdmmc_reset_private_dma();
     assert(!pending && !stream.half[0].blocks && !stream.half[1].blocks);
 
-    puts("DDR200 stream overlaps sequential reads, keeps data exact, invalidates writes and pauses after failures");
+    puts("DDR200 stream overlaps sequential reads, keeps data exact, invalidates writes, waits for writes to go quiet and pauses after failures");
     return 0;
 }

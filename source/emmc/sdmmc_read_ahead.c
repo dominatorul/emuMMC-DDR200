@@ -182,6 +182,13 @@ enum {
     StreamSmallRunIn = 1024 * 1024 / 512,
     StreamFailureLimit = 8,
     StreamPauseUs = 2000000,
+    /* No fill starts until SD writes have been quiet this long. FS reads
+       around its small writes look sequential, and every write would wait
+       for the fill and then discard it: 4 KiB writes ran a third slower
+       than stock, with 240 MiB of fills unused in a minute of writing.
+       Writes are the bottleneck of mixed work such as installs, so a few
+       reads without prefetch cost less than one wait per write. */
+    StreamWriteQuietUs = 250000,
     StreamOverlap = 32 * 1024 / 512,
 };
 _Static_assert(StreamHalfBlocks * 512 <= SdmmcAdmaBytes, "one fill is one ADMA2 chain");
@@ -199,6 +206,7 @@ static struct {
     int active;
     u32 failures;
     u64 paused_until;
+    u64 last_write_us;
     u64 last_wait_us;
 } stream = {.active = -1};
 
@@ -256,8 +264,10 @@ static void stream_reset(void)
     stream.active = -1;
 }
 
+/* Called for every SD write. */
 static void stream_invalidate(u32 sector, u32 blocks)
 {
+    stream.last_write_us = get_tmr_us();
     sdmmc_read_ahead_quiesce();
     for (unsigned i = 0; i < 2; ++i) {
         stream_half_t *half = &stream.half[i];
@@ -308,7 +318,9 @@ static u8 stream_prefetch(sdmmc_storage_t *storage, Handle das, u32 keep, u32 en
     sdmmc_t *host = storage->sdmmc;
     if (stream.inflight)
         return DdrStreamFull;
-    if (read_ahead.fill_failed || get_tmr_us() < stream.paused_until || !storage->ddr.ready ||
+    u64 now = get_tmr_us();
+    if (read_ahead.fill_failed || now < stream.paused_until ||
+        (stream.last_write_us && now - stream.last_write_us < StreamWriteQuietUs) || !storage->ddr.ready ||
         host->handoff_sdma || host->wake_sdma || host->wake_commands || !sdmmc_adma2_supported(host))
         return 0;
 
