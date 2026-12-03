@@ -6,9 +6,27 @@ SD driver.
 
 DDR200 is a vendor bus mode that transfers data on both clock edges. On the
 Switch it runs at 199.68 MHz. Horizon normally uses SDR104, which is limited
-to about 100 MB/s. This fork reads at about **148 MB/s** on a supported card.
+to about 100 MB/s. This fork reads at **148–177 MB/s** on the cards tested
+so far, depending on the card.
 
 ## Performance
+
+### Tested cards
+
+v1.0.2 on a Switch OLED, measured with [SDBench 1.2.1](tools/sdbench). Each
+value is the best block size of a full run. MB/s means 10^6 bytes per second.
+
+| Card | HOS | Seq read | Sustained read | Random 4 KiB read | Write (new file) | Overwrite | 4 KiB write | 4 KiB overwrite |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung PRO Ultimate 512 GB | 16.0.3 | **177.1 MB/s** | **177.0 MB/s** | **2,621 IOPS** | **69.4 MB/s** | **74.1 MB/s** | **2.43 MB/s** | **4.20 MB/s** |
+| Samsung PRO Plus 512 GB | 21.2.0 | 147.8 MB/s | 141.1 MB/s | 1,761 IOPS | 26.9 MB/s | 28.3 MB/s | 1.01 MB/s | 1.95 MB/s |
+
+Both runs verified 1,680 MiB with 0 data errors. The PRO Ultimate result is
+from muha. More cards, consoles and versions are collected on the
+**[SDBench results page](https://dominatorul.github.io/sdbench-results/)**;
+[submit yours](https://github.com/dominatorul/sdbench-results/issues/new?template=submit.yml).
+
+### v1.0.1 and v1.0.2 compared
 
 Measured with [SDBench 1.2.1](tools/sdbench) on a Samsung PRO Plus 512 GB,
 HOS 21.2.0. MB/s means 10^6 bytes per second.
@@ -34,20 +52,19 @@ without the v1.0.2 changes. The card probably reads a freshly written test
 file faster than one it has had time to move internally. The v1.0.2 run
 changed speed after its first test.
 
-Results from other cards and consoles, such as a Samsung PRO Ultimate
-512 GB reading at 177 MB/s, are collected on the
-**[SDBench results page](https://dominatorul.github.io/sdbench-results/)**.
-
 Small writes now match or beat Nintendo's own driver, measured with stock
 emuMMC: 1.79 MB/s for 4 KiB overwrites and 1.01 MB/s for a new file.
 
-The card limits sequential reads. The driver keeps a card read running
+The card limits sequential reads: the PRO Ultimate reads about 20% faster
+than the PRO Plus on the same driver. The driver keeps a card read running
 behind every Horizon read, so the card never waits for Horizon.
 
 ## Status
 
 - **Tested setup:** Samsung PRO Plus on HOS 21.2.0, Atmosphère 1.12.2 and
-  Hekate 6.5.5.
+  Hekate 6.5.5, and Samsung PRO Ultimate on HOS 16.0.3, both on a Switch
+  OLED. See the
+  [results page](https://dominatorul.github.io/sdbench-results/) for more.
 - **Supported HOS:** 1.0.0 to 23.5.0, from the mainline emuMMC FS tables.
 - **Cards:** see [SD cards](#sd-cards) below.
 - **Boot:** Hekate launches Atmosphère directly with `emummcforce=1`.
@@ -147,7 +164,8 @@ This produces `emummc.kipm`. Run the host tests with `sh tests/run.sh`
 
 SDBench, the benchmark used for the numbers above, lives in
 [tools/sdbench](tools/sdbench). Build it with `make -C tools/sdbench`; a
-prebuilt `sdbench.nro` is attached to each release.
+prebuilt `sdbench.nro` is attached to each release. Since 1.2.2 its log also
+names the card's maker and model from the CID, as Hekate does.
 
 See [DDR200.md](DDR200.md) for how the link, recovery, streaming and
 trace work.
