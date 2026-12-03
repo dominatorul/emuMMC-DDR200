@@ -738,7 +738,9 @@ static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int n
         return accessor->vtab->read_write(accessor, sector, num_sectors, buf, bufSize, 0);
 
     bool nand = mmc_id == FS_SDMMC_EMMC;
+    u64 started = get_tmr_us();
     bool ok = _sdmmc_prepare_io(mmc_id, accessor);
+    u64 locked = get_tmr_us();
     if (ok) {
         ddr_trace_stage(DdrWrite, mmc_id);
         sd_cache_prepare_write(&sd_storage, ddr_watchdog_running());
@@ -748,6 +750,8 @@ static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int n
         sd_cache_wrote();
         if (nand && !sd_cache_flush(&sd_storage))
             ok = false;
+        if (!nand && ok && num_sectors <= DdrSmallWriteBlocks)
+            ddr_trace_small_write(locked - started, get_tmr_us() - started);
     }
     mutex_unlock_handler(mmc_id);
     return ok ? 0 : FS_READ_WRITE_ERROR;

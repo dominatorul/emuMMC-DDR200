@@ -1248,6 +1248,8 @@ static int _sdmmc_update_dma(sdmmc_t *sdmmc)
 }
 
 static int _sdmmc_execute_cmd_complete(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 blkcnt, u32 *blkcnt_out, int result);
+/* Pad calibration time of the current command, for the small-write trace. */
+static u64 _calibration_us;
 
 enum { SdmmcAsyncIssued = 2 };
 /* One SDMMC1 read may stay in flight after the FS call returns. Every
@@ -1800,6 +1802,7 @@ int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *b
 	// Recalibrate periodically for SDMMC1.
 	if (sdmmc->manual_cal && sdmmc->powersave_enabled)
 		_sdmmc_autocal_execute(sdmmc, sdmmc_get_io_power(sdmmc));
+	_calibration_us = sample ? get_tmr_us() - started : 0;
 
 	int should_disable_sd_clock = 0;
 	if (!(sdmmc->regs->clkcon & SDHCI_CLOCK_CARD_EN))
@@ -1848,9 +1851,13 @@ static int _sdmmc_execute_cmd_finish(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req
 
 	if (should_disable_sd_clock)
 		sdmmc->regs->clkcon &= ~SDHCI_CLOCK_CARD_EN;
-	if (sample)
+	if (sample) {
+		u64 elapsed = get_tmr_us() - started;
 		ddr_trace_sd_perf(sdmmc, req->is_write, result, sdmmc_memcpy_buf,
-			result && blkcnt_out ? *blkcnt_out : req->num_sectors, get_tmr_us() - started, dma_us);
+			result && blkcnt_out ? *blkcnt_out : req->num_sectors, elapsed, dma_us);
+		if (result && req->is_write && req->num_sectors <= DdrSmallWriteBlocks)
+			ddr_trace_small_write_cmd(_calibration_us, dma_us, elapsed);
+	}
 
 	return result;
 }

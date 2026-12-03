@@ -12,7 +12,7 @@ from pathlib import Path
 
 MAGIC = 0x32454641  # 'AFE2'
 TRACE_ID = 0x44445232303000
-VERSIONS = (31, 32, 33, 34)
+VERSIONS = (31, 32, 33, 34, 35)
 WAKE_FAILURE = 0xDD200066
 
 STAGES = (
@@ -51,9 +51,10 @@ STREAM_FLAGS = ((1, 'served'), (2, 'waited'), (4, 'miss'), (8, 'side'), (16, 're
 # The history: 48 slots of 16 bytes after the registers. Runtime events
 # first, then the last SD reads, then fixed slots (ddr_trace.h DdrDmaSample).
 HISTORY = 0x150
-STREAM_SLOTS = 22
+STREAM_SLOTS = 22   # 17 from version 35, followed by 5 small-write timing slots
 FIXED_SLOTS = 23
-RUNTIME_SLOTS = 48 - STREAM_SLOTS - FIXED_SLOTS
+RUNTIME_SLOTS = 3
+WRITE_TIMING = HISTORY + (RUNTIME_SLOTS + 17) * 16
 FIXED = HISTORY + (48 - FIXED_SLOTS) * 16
 SLOT_POWER, SLOT_CACHE, SLOT_WRITES, SLOT_MAPPINGS, SLOT_CACHE_STATUS = 0, 1, 2, 3, 4
 SLOT_HANDOFF, SLOT_READS, SLOT_HOST = 5, 6, 7
@@ -175,7 +176,27 @@ def print_write_pattern(data, gprs):
               f'({gaps} gaps, average {gap_us / gaps:.0f} us)')
 
 
-def print_stream(data, gprs):
+def print_small_writes(data):
+    calls_cmds, hook_us, lock_us, cal_us, data_us, cmd_us = struct.unpack_from('<6Q', data, WRITE_TIMING)
+    hook_hist = struct.unpack_from('<8H', data, WRITE_TIMING + 48)
+    data_hist = struct.unpack_from('<8H', data, WRITE_TIMING + 64)
+    calls, cmds = calls_cmds & 0xFFFFFFFF, calls_cmds >> 32
+    if not calls and not cmds:
+        return
+    print(f'Small SD writes (4 KiB or less): {calls} FS calls, {cmds} write commands')
+    if calls:
+        print(f'  per call: {hook_us / calls:.0f} us in the hook, of it {lock_us / calls:.0f} us taking locks')
+    if cmds:
+        print(f'  per command: {cmd_us / cmds:.0f} us, of it {cal_us / cmds:.0f} us pad calibration, '
+              f'{data_us / cmds:.0f} us data phase to transfer complete, '
+              f'{(cmd_us - cal_us - data_us) / cmds:.0f} us rest')
+    edges = ['<0.5', '<1', '<2', '<4', '<8', '<16', '<32', '>=32']
+    print('  ms         ' + ' '.join(f'{e:>6}' for e in edges))
+    print('  FS calls   ' + ' '.join(f'{n:>6}' for n in hook_hist))
+    print('  data phase ' + ' '.join(f'{n:>6}' for n in data_hist))
+
+
+def print_stream(data, gprs, version):
     maps, = struct.unpack_from('<I', data, 0x120)
     served, result = struct.unpack_from('<II', data, 0x130)
     print('Read stream')
@@ -190,7 +211,7 @@ def print_stream(data, gprs):
           f'fill data never served {unused / 2048:.2f} MiB, prefetch skipped (both halves full) {full}')
 
     count = gprs[3] >> 48
-    capacity = STREAM_SLOTS * 2
+    capacity = (17 if version >= 35 else STREAM_SLOTS) * 2
     print(f'Last SD hook reads ({min(count, capacity)} of {count})')
     start = count % capacity if count >= capacity else 0
     for i in range(min(count, capacity)):
@@ -305,7 +326,9 @@ def decode(path):
         print_write_cache(data, version)
     if version >= 34:
         print_write_pattern(data, gprs)
-    print_stream(data, gprs)
+    if version >= 35:
+        print_small_writes(data)
+    print_stream(data, gprs, version)
     print_lifecycle(data, gprs)
     print_events(data, gprs)
 

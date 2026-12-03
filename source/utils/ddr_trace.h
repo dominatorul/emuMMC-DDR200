@@ -33,6 +33,12 @@ void ddr_trace_sd_perf(const sdmmc_t *host, bool write, bool succeeded, bool cop
 void ddr_trace_fs_perf(bool write, u32 blocks, u64 elapsed_us);
 /* One SD filesystem write as FS issued it, for the write pattern. */
 void ddr_trace_fs_write(u32 sector, u32 blocks, u64 started_us, u64 finished_us);
+/* Small SD writes (4 KiB or less), timed by phase. The hook call from FS,
+   with the time spent taking the locks; and each write command, with the
+   pad calibration before it and the data phase up to transfer complete. */
+enum { DdrSmallWriteBlocks = 8 };
+void ddr_trace_small_write(u64 lock_us, u64 total_us);
+void ddr_trace_small_write_cmd(u64 calibration_us, u64 data_us, u64 total_us);
 void ddr_trace_read_ahead_map(Result result);
 void ddr_trace_read_ahead(u32 blocks);
 void ddr_trace_read_ahead_fill(bool succeeded);

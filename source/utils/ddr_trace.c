@@ -12,10 +12,12 @@
 
 enum {
     HistoryCount = 48,
-    StreamCount = 22,   /* two reads per slot */
+    StreamCount = 17,   /* two reads per slot */
+    WriteTimingCount = 5,
     DmaCount = DdrDmaSamples,
-    RuntimeCount = HistoryCount - DmaCount - StreamCount
+    RuntimeCount = HistoryCount - DmaCount - StreamCount - WriteTimingCount
 };
+_Static_assert(RuntimeCount == 3, "decoder layout");
 typedef struct {
     _Atomic u64 timing;
     _Atomic u64 settings;
@@ -313,6 +315,47 @@ void ddr_trace_fs_write(u32 sector, u32 blocks, u64 started, u64 finished)
     write_last_end = finished;
 }
 
+/* Small writes: sums and two histograms of 8 buckets, <0.5, <1, <2, <4,
+   <8, <16, <32 and >=32 ms. Only FS threads holding the SD lock write
+   these, so plain updates are enough. */
+static struct {
+    u32 calls, cmds;
+    u64 hook_us, lock_us, calibration_us, data_us, cmd_us;
+    u16 hook_hist[8], data_hist[8];
+} small;
+
+static unsigned bucket(u64 us)
+{
+    unsigned b = 0;
+    for (u64 edge = 500; b < 7 && us >= edge; edge *= 2)
+        ++b;
+    return b;
+}
+
+static void count(u16 *hist, u64 us)
+{
+    u16 *cell = &hist[bucket(us)];
+    if (*cell != 0xffff)
+        ++*cell;
+}
+
+void ddr_trace_small_write(u64 lock_us, u64 total_us)
+{
+    ++small.calls;
+    small.lock_us += lock_us;
+    small.hook_us += total_us;
+    count(small.hook_hist, total_us);
+}
+
+void ddr_trace_small_write_cmd(u64 calibration_us, u64 data_us, u64 total_us)
+{
+    ++small.cmds;
+    small.calibration_us += calibration_us;
+    small.data_us += data_us;
+    small.cmd_us += total_us;
+    count(small.data_hist, data_us);
+}
+
 void ddr_trace_fs_perf(bool write, u32 blocks, u64 elapsed)
 {
     atomic_fetch_add_explicit(&fs_stats[write][0], blocks, memory_order_relaxed);
@@ -367,7 +410,7 @@ void ddr_trace_power(enum DdrPowerEvent event, bool ok)
 void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
 {
     ctx->report_identifier = get_tmr_us();
-    ctx->gprs[0] = 0x4444523230300022ull;
+    ctx->gprs[0] = 0x4444523230300023ull;
     ctx->gprs[1] = checkpoint;
     ctx->gprs[2] = ((u64)large_read_commands << 32) | large_read_restarts;
     ctx->gprs[3] = ((u64)MIN(stream_requests, 0xffffu) << 48) | ((u64)reasserts << 32) | runtime_events;
@@ -407,6 +450,15 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
         data[i][1] = history[i].settings;
     }
     data[HistoryCount - DmaCount + DdrDmaStats][1] = io_errors;
+    u64 *timing = data[RuntimeCount + StreamCount];
+    timing[0] = (u64)small.calls | (u64)small.cmds << 32;
+    timing[1] = small.hook_us;
+    timing[2] = small.lock_us;
+    timing[3] = small.calibration_us;
+    timing[4] = small.data_us;
+    timing[5] = small.cmd_us;
+    memcpy(&timing[6], small.hook_hist, sizeof(small.hook_hist));
+    memcpy(&timing[8], small.data_hist, sizeof(small.data_hist));
     /* Cache status: code 0-7, SCR 8-19, extension count 20-27, support
        byte 28-35, first SFC 36-51. */
     data[HistoryCount - DmaCount + DdrDmaWritePattern][0] = (u64)write_calls |
