@@ -87,6 +87,9 @@ report results, crashes and anything unexpected as a
 Include the SDBench log, a DDR200 trace (hold **VOL+ and VOL−** for three
 seconds) and your card, console and firmware versions.
 
+Running SDBench through title override (hold **R** while starting a game)
+is also recommended, as well as from the album applet.
+
 ## Installing
 
 1. Download `emummc.kipm` from the

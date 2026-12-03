@@ -15,7 +15,9 @@ labels: test report
 
 **Results**
 
-- SDBench log (`/bench/sdbench.log`), including the write tests:
+- SDBench log (`/bench/sdbench.log`), including the write tests. Say whether
+  you ran it from the album or through title override (hold R while starting
+  a game); title override is recommended too:
 - DDR200 trace: hold VOL+ and VOL− for 3 seconds and attach the newest
   `atmosphere/fatal_errors/report_*.bin`. Avoid a HOC with a `secmon` entry
   for this step, it can hang. If no report is written, set
