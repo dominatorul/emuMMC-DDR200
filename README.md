@@ -34,6 +34,10 @@ without the v1.0.2 changes. The card probably reads a freshly written test
 file faster than one it has had time to move internally. The v1.0.2 run
 changed speed after its first test.
 
+Results from other cards and consoles, such as a Samsung PRO Ultimate
+512 GB reading at 177 MB/s, are collected on the
+**[SDBench results page](https://dominatorul.github.io/sdbench-results/)**.
+
 Small writes now match or beat Nintendo's own driver, measured with stock
 emuMMC: 1.79 MB/s for 4 KiB overwrites and 1.01 MB/s for a new file.
 
@@ -103,6 +107,14 @@ seconds) and your card, console and firmware versions.
 
 Running SDBench through title override (hold **R** while starting a game)
 is also recommended, as well as from the album applet.
+
+To add your card to the
+[SDBench results page](https://dominatorul.github.io/sdbench-results/),
+[submit your SDBench log there](https://github.com/dominatorul/sdbench-results/issues/new?template=submit.yml)
+with your name, card, Switch model and emuMMC version. It is read
+automatically and shows up on the page within a couple of minutes, grouped
+by card and emuMMC version. SDBench 1.2.2 and newer also log the card's
+maker and model from its CID, as Hekate shows them.
 
 ## Installing
 

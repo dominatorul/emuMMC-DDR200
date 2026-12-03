@@ -15,6 +15,10 @@ labels: test report
 
 **Results**
 
+Also submit your SDBench log to the
+[results page](https://github.com/dominatorul/sdbench-results/issues/new?template=submit.yml)
+so it can be compared with other cards.
+
 - SDBench log (`/bench/sdbench.log`), including the write tests. Say whether
   you ran it from the album or through title override (hold R while starting
   a game); title override is recommended too:

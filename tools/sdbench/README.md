@@ -43,8 +43,14 @@ when it finishes or is stopped. Only `/bench/sdbench.log` stays.
 ## Using it
 
 Launch it from the Homebrew Menu. Press **+** to stop at any time. Results
-are appended to `/bench/sdbench.log`, with the date, HOS version, card size
-and CID.
+are appended to `/bench/sdbench.log`, with the date, HOS version, card size,
+CID, and the card's maker, product name and manufacture date decoded from
+the CID as Hekate shows them, for example:
+
+```
+SD 512.7 GB, FS speed mode 3, CID 74A18157F21C3035533846464D531B00
+Card: Samsung (1B) FF8S5, OEM SM, rev 3.0, made 04/2023
+```
 
 ## Developer build
 

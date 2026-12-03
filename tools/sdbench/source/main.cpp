@@ -30,11 +30,11 @@
 constexpr u64 KiB = 1024, MiB = 1024 * KiB;
 #ifdef SDBENCH_DEV
 // Developer build: a short read check, then a detailed write test.
-#define VERSION "1.2.1-dev"
+#define VERSION "1.2.2-dev"
 #define LOG_PATH "sdmc:/bench/sdbench-dev.log"
 constexpr u64 FixtureSize = 128 * MiB;
 #else
-#define VERSION "1.2.1"
+#define VERSION "1.2.2"
 #define LOG_PATH "sdmc:/bench/sdbench.log"
 constexpr u64 FixtureSize = 512 * MiB;
 #endif
@@ -485,6 +485,58 @@ static void VerifyFixture() {
     Print("\n");
 }
 
+// Manufacturer names for the CID's MID byte, as Hekate's Nyx shows them.
+static const char *CardVendor(u8 mid, const char oem[2]) {
+    switch (mid) {
+    case 0x00: return "Fake";
+    case 0x01: return "Panasonic";
+    case 0x02: return "Toshiba";
+    case 0x03: return (oem[0] == 'D' && oem[1] == 'W') ? "Western Digital" : "SanDisk";
+    case 0x06: return "Ritek";
+    case 0x09: return "ATP";
+    case 0x13: return "Kingmax";
+    case 0x19: return "Dynacard";
+    case 0x1A: return "Power Quotient";
+    case 0x1B: return "Samsung";
+    case 0x1D: return "AData";
+    case 0x22: return "Kowin";
+    case 0x27: return "Phison";
+    case 0x28: return "Barun Electronics";
+    case 0x31: return "Silicon Power";
+    case 0x41: return "Kingston";
+    case 0x51: return "STEC";
+    case 0x5D: return "SwissBit";
+    case 0x61: return "Netlist";
+    case 0x63: return "Cactus";
+    case 0x73: return "Bongiovi";
+    case 0x74: return "Jiaelec";
+    case 0x76: return "Patriot";
+    case 0x82: return "Jiang Tay";
+    case 0x83: return "Netcom";
+    case 0x84: return "Strontium";
+    case 0x9C: return (oem[0] == 'O' && oem[1] == 'S') ? "Sony" : "Barun Electronics";
+    case 0x9F: return "Taishin";
+    case 0xAD: return "Longsys";
+    default:   return "Unknown";
+    }
+}
+
+static char Printable(u8 c) { return (c >= 0x20 && c < 0x7F) ? (char)c : '?'; }
+
+// Horizon returns the CID without its CRC byte, least significant byte
+// first: byte 14 is the MID and byte 0 holds the low bits of the date.
+static void PrintCardInfo(const u8 cid[16]) {
+    char oem[3] = {Printable(cid[13]), Printable(cid[12]), 0};
+    char name[6];
+    for (int i = 0; i < 5; ++i)
+        name[i] = Printable(cid[11 - i]);
+    name[5] = 0;
+    unsigned year = 2000 + (((cid[1] & 0xF) << 4) | (cid[0] >> 4));
+    unsigned month = cid[0] & 0xF;
+    Print("Card: %s (%02X) %s, OEM %s, rev %X.%X, made %02u/%04u\n",
+          CardVendor(cid[14], oem), cid[14], name, oem, cid[6] >> 4, cid[6] & 0xF, month, year);
+}
+
 static void PrintHeader() {
     time_t now = time(NULL);
     struct tm *t = localtime(&now);
@@ -506,6 +558,8 @@ static void PrintHeader() {
         for (int i = 0; have_cid && i < 16; ++i)
             Print("%02X", cid[i]);
         Print("\n");
+        if (have_cid)
+            PrintCardInfo(cid);
         fsDeviceOperatorClose(&op);
     }
     s64 free_space = 0;
