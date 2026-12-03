@@ -11,56 +11,28 @@ so far, depending on the card.
 
 ## Performance
 
-### Tested cards
+The best SDBench result for each card tested so far, updated from the
+**[SDBench results page](https://dominatorul.github.io/sdbench-results/)**
+whenever a result is added:
 
-v1.0.2, measured with [SDBench](tools/sdbench). Each value is the best block
-size of a full run. MB/s means 10^6 bytes per second. Clocks are CPU / RAM
-in MHz; the recommended test is 1785 / 1600.
+<a href="https://dominatorul.github.io/sdbench-results/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://dominatorul.github.io/sdbench-results/summary-dark.svg">
+    <img alt="Best SDBench result per SD card with emuMMC-DDR200" src="https://dominatorul.github.io/sdbench-results/summary-light.svg">
+  </picture>
+</a>
 
-| Card | Console | Clocks | HOS | Seq read | Sustained read | Random 4 KiB read | Write (new file) | Overwrite | 4 KiB write | 4 KiB overwrite |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Samsung PRO Ultimate 512 GB | OLED | 1020 / 1331 (stock) | 16.0.3 | **177.1 MB/s** | **177.0 MB/s** | **2,621 IOPS** | **69.4 MB/s** | **74.1 MB/s** | **2.43 MB/s** | **4.20 MB/s** |
-| Samsung PRO Plus 512 GB | OLED | 1785 / 1600 | 21.2.0 | 147.8 MB/s | 141.1 MB/s | 1,761 IOPS | 26.9 MB/s | 28.3 MB/s | 1.01 MB/s | 1.95 MB/s |
-| Samsung EVO Select 512 GB | Lite | 1785 / 1600 | 23.0.1 | 124.2 MB/s | 124.2 MB/s | 2,007 IOPS | 4.9 MB/s | 5.0 MB/s | 0.61 MB/s | 1.12 MB/s |
-
-Every run verified 1,680 MiB with 0 data errors. The PRO Ultimate result is
-from muha, at stock clocks. The EVO Select read about 105 MB/s before DDR200;
-its writes are about 5 MB/s with or without it, so the card limits them. More cards, consoles and versions are collected on the
-**[SDBench results page](https://dominatorul.github.io/sdbench-results/)**;
-[submit yours](https://github.com/dominatorul/sdbench-results/issues/new?template=submit.yml).
-
-### v1.0.1 and v1.0.2 compared
-
-Measured with [SDBench 1.2.1](tools/sdbench) on a Samsung PRO Plus 512 GB,
-HOS 21.2.0. MB/s means 10^6 bytes per second.
-
-| Test | v1.0.1 | v1.0.2 |
-| --- | ---: | ---: |
-| Sequential read, 8 MiB | 147.8 MB/s | 147.7 MB/s |
-| Sequential read, 2 MiB to 64 KiB blocks | 145.9–147.9 MB/s | 140.6–141.0 MB/s\* |
-| Sequential read, 16 KiB blocks | 141.2 MB/s | 134.8 MB/s\* |
-| Sequential read, 4 KiB blocks | 47.6 MB/s | 45.6 MB/s |
-| Sustained read, 4 × 512 MiB at 1 MiB | 147.8–147.9 MB/s | 141.0–141.2 MB/s\* |
-| Random read, 512 KiB, queue depth 1 | 128.0 MB/s | 123.5 MB/s |
-| Random read, 4 KiB, queue depth 1 | 1,986 IOPS | 1,761 IOPS |
-| Write to a new file, 8 MiB | 27.2 MB/s | 26.9 MB/s |
-| **Write to a new file, 4 KiB** | 0.72 MB/s | **1.01 MB/s** |
-| Overwrite in place, 512 KiB | 27.7 MB/s | 27.6 MB/s |
-| **Overwrite in place, 4 KiB** | 1.09 MB/s | **1.95 MB/s** |
-| Data verified during the run | 1,680 MiB, 0 errors | 1,680 MiB, 0 errors |
-
-\* Sequential reads on this card measure either about 148 or about
-141 MB/s, sometimes changing in the middle of a run, on builds with and
-without the v1.0.2 changes. The card probably reads a freshly written test
-file faster than one it has had time to move internally. The v1.0.2 run
-changed speed after its first test.
-
-Small writes now match or beat Nintendo's own driver, measured with stock
-emuMMC: 1.79 MB/s for 4 KiB overwrites and 1.01 MB/s for a new file.
+The page has every result, all seven tests, and filters for emuMMC version,
+console and clocks. [Submit yours](https://github.com/dominatorul/sdbench-results/issues/new?template=submit.yml)
+with SDBench 1.2.3 or newer; the recommended test is CPU 1785 MHz and RAM
+1600 MHz.
 
 The card limits sequential reads: the PRO Ultimate reads about 20% faster
 than the PRO Plus on the same driver. The driver keeps a card read running
-behind every Horizon read, so the card never waits for Horizon.
+behind every Horizon read, so the card never waits for Horizon. Small writes
+match or beat Nintendo's own driver: with stock emuMMC on the PRO Plus, 4 KiB
+overwrites ran at 1.79 MB/s and new-file writes at 1.01 MB/s, against 1.95
+and 1.01 MB/s with v1.0.2.
 
 ## Status
 
