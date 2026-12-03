@@ -74,6 +74,7 @@ typedef struct _sd_scr
 {
 	u8 sda_vsn;
 	u8 sda_spec3;
+	u8 sda_spec4;
 	u8 bus_widths;
 	u8 cmds;
 } sd_scr_t;
@@ -124,6 +125,17 @@ int sdmmc_storage_init_gc(sdmmc_storage_t *storage, sdmmc_t *sdmmc);
 intptr_t sdmmc_calculate_dma_addr(sdmmc_accessor_t *_this, void *buf, unsigned int num_sectors);
 int sdmmc_calculate_dma_index(sdmmc_accessor_t *_this, void *buf, unsigned int num_sectors);
 int sdmmc_calculate_fitting_dma_index(sdmmc_accessor_t *_this, unsigned int num_sectors);
+char *sdmmc_borrow_dma(unsigned blocks, void *backup);
+void sdmmc_restore_dma(char *dma, const void *backup, size_t bytes);
+int sd_storage_ext_reg(sdmmc_storage_t *storage, bool write, u32 arg, void *dma);
+
+/* SD 6.0 card write cache (sd_cache.c). The caller owns both storage
+   mutexes for every call except sd_cache_idle_due. */
+void sd_cache_prepare_write(sdmmc_storage_t *storage);
+void sd_cache_wrote(sdmmc_storage_t *storage, bool durable);
+bool sd_cache_flush(sdmmc_storage_t *storage);
+void sd_cache_power_lost(void);
+bool sd_cache_idle_due(u64 now);
 bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage);
 bool sdmmc_ddr200_prepare_suspend(sdmmc_storage_t *storage);
 bool sdmmc_ddr200_profile_ready(const sdmmc_storage_t *storage);

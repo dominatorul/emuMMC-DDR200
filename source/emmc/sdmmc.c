@@ -447,14 +447,15 @@ static int _sdmmc_storage_readwrite(sdmmc_storage_t *storage, u32 sector, u32 nu
             if (ok)
                 break;
 
-			/* Retune and verify before any retry. A failed write could have
-			   programmed some blocks, so report its error to FS. */
-			/* Mapping and descriptor faults have already been logged. A
-			   new sampling tap cannot repair either one. */
+			/* Retune and verify before any retry. Writes are retried too:
+			   a failed CMD25 may have programmed some blocks, but writing
+			   the same data to the same blocks again leaves them exactly as
+			   FS asked, as Linux also assumes. Mapping and descriptor faults
+			   have already been logged, and a new tap cannot repair them. */
 			if (host->command_failure == DdrCommandDmaSetup ||
 			    (host->command_irq >> 16) == SDHCI_ERR_INT_ADMA_ERROR ||
                 attempt >= 5 || !sd || !sdmmc_ddr200_retry_io(storage, sector, failed,
-			    attempt >= 3 || (storage->ddr.rate == DdrRateReduced && attempt != 0)) || is_write) {
+			    attempt >= 3 || (storage->ddr.rate == DdrRateReduced && attempt != 0))) {
                 if (wake)
                     fatal_abort(Fatal_DdrWake);
                 return 0;
@@ -1105,8 +1106,30 @@ static void _sd_storage_parse_scr(sdmmc_storage_t *storage)
 	if (storage->scr.sda_vsn == SCR_SPEC_VER_2)
 		/* Check if Physical Layer Spec v3.0 is supported */
 		storage->scr.sda_spec3 = unstuff_bits(resp, 47, 1);
-	if (storage->scr.sda_spec3)
-		storage->scr.cmds = unstuff_bits(resp, 32, 2);
+	if (storage->scr.sda_spec3) {
+		storage->scr.sda_spec4 = unstuff_bits(resp, 42, 1);
+		storage->scr.cmds = unstuff_bits(resp, 32, 4);
+	}
+}
+
+/* SD 6.0 extension registers. CMD48 reads and CMD49 writes one 512-byte
+   block; the argument holds the function, page, offset and length. */
+int sd_storage_ext_reg(sdmmc_storage_t *storage, bool write, u32 arg, void *dma)
+{
+	sdmmc_t *host = storage->sdmmc;
+	sdmmc_cmd_t cmd;
+	sdmmc_init_cmd(&cmd, write ? SD_WRITE_EXTR_SINGLE : SD_READ_EXTR_SINGLE, arg, SDMMC_RSP_TYPE_1, 0);
+	sdmmc_req_t req = {
+		.buf = dma, .num_sectors = 1, .blksize = 512,
+		.is_write = write, .is_multi_block = 0, .auto_command = SdmmcAutoNone,
+	};
+	u32 done = 0, rsp = 0;
+	if (!sdmmc_execute_cmd(host, &cmd, &req, &done) || done != 1) {
+		sdmmc_reset_transfer(host);
+		return 0;
+	}
+	sdmmc_get_rsp(host, &rsp, 4, SDMMC_RSP_TYPE_1);
+	return _sdmmc_storage_check_result(rsp);
 }
 
 int _sd_storage_get_scr(sdmmc_storage_t *storage, u8 *buf)

@@ -33,6 +33,8 @@
 #define SD_APP_OP_COND           41   /* bcr  [31:0] OCR         R3  */
 #define SD_APP_SET_CLR_CARD_DETECT 42
 #define SD_APP_SEND_SCR          51   /* adtc                    R1  */
+#define SD_READ_EXTR_SINGLE      48   /* adtc [31:0]             R1  */
+#define SD_WRITE_EXTR_SINGLE     49   /* adtc [31:0]             R1b */
 
 /* OCR bit definitions */
 #define SD_OCR_S18R         (1 << 24)    /* 1.8V switching request */
@@ -110,6 +112,7 @@
 #define SD_SET_DRIVER_TYPE_A	1
 #define SD_SET_DRIVER_TYPE_C	2
 #define SD_SCR_CMD23_SUPPORT	(1u << 1)
+#define SD_SCR_CMD48_SUPPORT	(1u << 2)
 
 #define SD_SET_CURRENT_LIMIT_200	0
 #define SD_SET_CURRENT_LIMIT_400	1
