@@ -8,7 +8,7 @@
 
 enum {
     DeviceAlignment = 4 * 1024 * 1024,
-    ReadAheadBytes = 4 * 1024 * 1024,
+    ReadAheadBytes = 2 * 1024 * 1024,
     ReadAheadBlocks = ReadAheadBytes / 512,
 };
 
@@ -141,11 +141,11 @@ void sdmmc_read_ahead_invalidate(u32 sector, u32 blocks)
     stream_invalidate(sector, blocks);
 }
 
-/* Sequential stream: the 4 MiB window holds two 2 MiB halves. After a
-   sequential read returns, the next 2 MiB CMD18 runs in the background
+/* Sequential stream: the 2 MiB window holds two 1 MiB halves. After a
+   sequential read returns, the next 1 MiB CMD18 runs in the background
    while FS copies the data out. Horizon never asks for more than 512 KiB,
-   so without this the card idles for its command latency on every call,
-   and larger commands pay that latency less often.
+   so without this the card idles for its command latency on every call.
+   A 4 MiB window does not fit: FS fails to boot with the extra BSS.
    The next emuMMC lock finishes the in-flight read before any other use
    of the host. Reads are CRC checked like every ordinary data command. */
 enum {
