@@ -212,18 +212,20 @@ int main(void)
     /* A failed background read is discarded, pauses the stream and the
        caller still gets correct data from the plain path. */
     stream_reset();
-    for (u32 s = 30000; s < 30000 + 4096; s += 1024) fs_read(s, 1024);
+    const u32 half = StreamHalfBlocks;
+    for (u32 s = 30000; s < 30000 + 2 * half; s += 1024) fs_read(s, 1024);
+    assert(pending);
     finish_fails = true;
     before = plain_reads;
-    fs_read(30000 + 4096, 1024);       /* the failed half is never served */
+    sdmmc_read_ahead_quiesce();            /* the failed half is never served */
     finish_fails = false;
     unsigned issued_paused = issued;
-    for (u32 s = 30000 + 5120; s < 30000 + 9216; s += 1024)
+    for (u32 s = 30000 + 2 * half; s < 30000 + 5 * half; s += 1024)
         fs_read(s, 1024);
     assert(plain_reads >= before + 2 && issued == issued_paused);   /* paused */
     time_us += StreamPauseUs;
-    fs_read(30000 + 9216, 1024);
-    fs_read(30000 + 10240, 1024);
+    fs_read(30000 + 5 * half, 1024);
+    fs_read(30000 + 5 * half + 1024, 1024);
     assert(issued > issued_paused);
 
     /* Issue failure leaves no read pending. */

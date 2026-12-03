@@ -10,7 +10,7 @@ to about 100 MB/s. This fork reads at about **142 MB/s** on a supported card.
 
 ## Performance
 
-Measured with [SDBench 1.2.0](tools/sdbench) on a
+Measured on v1.0.0 with [SDBench 1.2.0](tools/sdbench) on a
 Samsung PRO Plus 512 GB, HOS 21.2.0. MB/s means 10^6 bytes per second.
 
 | Test | Result |
@@ -23,8 +23,8 @@ Samsung PRO Plus 512 GB, HOS 21.2.0. MB/s means 10^6 bytes per second.
 | Sequential write, 8 MiB | 26.8 MB/s |
 | Data verified during the run | 1,168 MiB, 0 errors |
 
-The card limits sequential reads. Each 1 MiB card command takes about
-6 ms, and the driver keeps one running behind every Horizon read.
+The card limits sequential reads. The driver keeps a card read running
+behind every Horizon read, so the card never waits for Horizon.
 
 ## Status
 
@@ -35,9 +35,8 @@ The card limits sequential reads. Each 1 MiB card command takes about
   which the Tegra X1 SD controller can't do, so they don't work.
 - **Boot:** Hekate launches Atmosphère directly with `emummcforce=1`.
   Fusée isn't needed.
-- **Writes** are not sped up.
-- **Sequential reads in pieces smaller than 32 KiB** are not streamed and
-  run at 24–35 MB/s. Games rarely read this way.
+- **Writes** are not sped up. The card needs about 2.7 ms to program each
+  write, and Horizon writes in pieces of about 32 KiB.
 
 ## Features
 
@@ -50,7 +49,7 @@ The card limits sequential reads. Each 1 MiB card command takes about
 - **Background read streaming.** Horizon never asks for more than 512 KiB
   at a time, and the card waits about 0.5 ms before each command. The
   driver recognises sequential readers (up to four at once, so metadata
-  reads don't break a game's data stream) and keeps the next 1 MiB card
+  reads don't break a game's data stream) and keeps the next 2 MiB card
   read running while Horizon copies out the previous one.
 - Sleep and wake support. The link is handed back at SDR104 before sleep
   and returned to DDR200 after wake.
@@ -94,8 +93,8 @@ SDBench, the benchmark used for the numbers above, lives in
 [tools/sdbench](tools/sdbench). Build it with `make -C tools/sdbench`; a
 prebuilt `sdbench.nro` is attached to each release.
 
-See [DDR200.md](DDR200.md) for the runtime policy, build options and
-diagnostic builds.
+See [DDR200.md](DDR200.md) for how the link, recovery, streaming and
+trace work.
 
 ## Credits
 

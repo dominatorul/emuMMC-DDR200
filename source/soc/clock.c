@@ -25,10 +25,6 @@ static const sclock_t _clock_i2c5 = {
 	CLK_RST_CONTROLLER_RST_DEVICES_H, CLK_RST_CONTROLLER_CLK_OUT_ENB_H, CLK_RST_CONTROLLER_CLK_SOURCE_I2C5, 0xF, 0, 4 //81.6MHz -> 400KHz
 };
 
-static sclock_t _clock_sdmmc_legacy_tm = {
-	CLK_RST_CONTROLLER_RST_DEVICES_Y, CLK_RST_CONTROLLER_CLK_OUT_ENB_Y, CLK_RST_CONTROLLER_CLK_SOURCE_SDMMC_LEGACY_TM, 1, 4, 66
-};
-
 void clock_enable(const sclock_t *clk)
 {
 	// Put clock into reset.
@@ -240,13 +236,6 @@ static void _clock_sdmmc_clear_enable(u32 id)
 	}
 }
 
-static void _clock_sdmmc_config_legacy_tm()
-{
-	sclock_t *clk = &_clock_sdmmc_legacy_tm;
-	if (!(CLOCK(clk->enable) & (1 << clk->index)))
-		clock_enable(clk);
-}
-
 typedef struct _clock_sdmmc_t
 {
 	u32 clock;
@@ -319,7 +308,6 @@ static int _clock_sdmmc_config_clock_host(u32 *pclock, u32 id, u32 val)
 		*pclock = 199680;
 		divisor = 0;  // 1 div.
 		break;
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 	case 400000:
 		source = SDMMC_CLOCK_SRC_PLLC4_OUT0;
 		*pclock = 399360;
@@ -334,7 +322,6 @@ static int _clock_sdmmc_config_clock_host(u32 *pclock, u32 id, u32 val)
 		if (!_clock_enable_pllc4())
 			return 0;
 		break;
-#endif
 	default:
 		*pclock = 24728;
 		divisor = 31; // 16.5 div.
@@ -350,7 +337,6 @@ static int _clock_sdmmc_config_clock_host(u32 *pclock, u32 id, u32 val)
 	// 	_clock_enable_pllc4();
 
 	// // Set SDMMC legacy timeout clock.
-	// _clock_sdmmc_config_legacy_tm();
 
 
 	// Set SDMMC clock.
@@ -373,13 +359,11 @@ static int _clock_sdmmc_config_clock_host(u32 *pclock, u32 id, u32 val)
 	return 1;
 }
 
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 void clock_sdmmc_invalidate_clock_source(u32 id)
 {
 	if (id <= SDMMC_4)
 		_clock_sdmmc_table[id].clock = 0;
 }
-#endif
 
 bool clock_sdmmc_config_clock_source(u32 *pclock, u32 id, u32 val)
 {
@@ -450,12 +434,10 @@ void clock_sdmmc_get_card_clock_div(u32 *pclock, u16 *pdivisor, u32 type)
 		*pclock = 40800;
 		*pdivisor = 1;
 		break;
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 	case SDHCI_TIMING_UHS_DDR200:
 		*pclock = EMUMMC_DDR200_SRC_KHZ;
 		*pdivisor = 2;
 		break;
-#endif
 	case SDHCI_TIMING_MMC_HS102: // Actual IO Freq: 99.84 MHz.
 		*pclock = 200000;
 		*pdivisor = 2;

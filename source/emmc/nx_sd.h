@@ -31,9 +31,7 @@ enum
 };
 
 u32  nx_sd_get_mode();
-u32  nx_sd_mode_get(void);
 int  nx_sd_init_retry(bool power_cycle);
 bool nx_sd_initialize(bool power_cycle);
-bool nx_sd_is_ddr200(void);
 
 #endif

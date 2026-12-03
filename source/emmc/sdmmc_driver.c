@@ -267,35 +267,6 @@ out:;
 	return result;
 }
 
-#ifdef EMUMMC_DDR200_DLL_DIAG
-int sdmmc_ddr200_dll_probe(sdmmc_t *host)
-{
-    t210_sdmmc_t *regs = host->regs;
-    if ((regs->hostctl2 & 7) != UHS_DDR50_BUS_SPEED)
-        return 0;
-    const u16 clock = regs->clkcon;
-    const u32 config = regs->vendllcalcfg;
-    regs->clkcon |= SDHCI_CLOCK_CARD_EN;
-    regs->vendllcalcfg = config | TEGRA_MMC_DLLCAL_CFG_EN_CALIBRATE;
-    _sdmmc_commit_changes(host);
-    u64 deadline = get_tmr_us() + 10000;
-    bool active = false;
-    int result = -1;
-    do {
-        u32 status = regs->vendllcalcfgsts;
-        active |= (status & TEGRA_MMC_DLLCAL_CFG_STATUS_DLL_ACTIVE) != 0;
-        if (!(regs->vendllcalcfg & TEGRA_MMC_DLLCAL_CFG_EN_CALIBRATE) &&
-            !(status & TEGRA_MMC_DLLCAL_CFG_STATUS_DLL_ACTIVE)) {
-            result = active ? 1 : 0;
-            break;
-        }
-    } while (get_tmr_us() < deadline);
-    regs->vendllcalcfg = config;
-    regs->clkcon = clock;
-    _sdmmc_commit_changes(host);
-    return result;
-}
-#endif
 
 static u64 _sdmmc_limit_ms(const sdmmc_t *sdmmc, u64 timeout)
 {
@@ -372,12 +343,10 @@ static int _sdmmc_setup_clock(sdmmc_t *sdmmc, u32 type, u32 source_override)
 		sdmmc->regs->hostctl2 |= SDHCI_CTRL_VDD_180;
 		break;
 
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 	case SDHCI_TIMING_UHS_DDR200:
 		sdmmc->regs->hostctl2  = (sdmmc->regs->hostctl2 & SDHCI_CTRL_UHS_MASK) | UHS_DDR50_BUS_SPEED;
 		sdmmc->regs->hostctl2 |= SDHCI_CTRL_VDD_180;
 		break;
-#endif
 
 	case SDHCI_TIMING_UHS_SDR25:
 		sdmmc->regs->hostctl2  = (sdmmc->regs->hostctl2 & SDHCI_CTRL_UHS_MASK) | UHS_SDR25_BUS_SPEED;
@@ -425,13 +394,11 @@ int sdmmc_setup_clock(sdmmc_t *sdmmc, u32 type)
 	return _sdmmc_setup_clock(sdmmc, type, 0);
 }
 
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 int sdmmc_setup_ddr200_clock(sdmmc_t *sdmmc, bool reduced)
 {
 	return _sdmmc_setup_clock(sdmmc, SDHCI_TIMING_UHS_DDR200,
 		reduced ? SDMMC_DDR200_RECOVERY_SRC_KHZ : 0);
 }
-#endif
 
 static void _sdmmc_card_clock_enable(sdmmc_t *sdmmc)
 {
@@ -579,7 +546,6 @@ static int _sdmmc_wait_cmd_data_inhibit(sdmmc_t *sdmmc, bool wait_dat)
 	return 1;
 }
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 static void _sdmmc_capture_dma_error(sdmmc_t *sdmmc)
 {
 	if (!sdmmc->dma_progress.blocks)
@@ -588,7 +554,6 @@ static void _sdmmc_capture_dma_error(sdmmc_t *sdmmc)
 	sdmmc->dma_progress.adma_error = sdmmc->dma_progress.mode == SdmmcDmaAdma2 ? sdmmc->regs->admaerr : 0;
 	sdmmc->dma_progress.sampled = true;
 }
-#endif
 
 static int _sdmmc_wait_card_busy(sdmmc_t *sdmmc)
 {
@@ -598,9 +563,7 @@ static int _sdmmc_wait_card_busy(sdmmc_t *sdmmc)
 	while (!(sdmmc->regs->prnsts & SDHCI_DATA_0_LVL_MASK))
 		if (get_tmr_ms() > timeout)
 		{
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 			_sdmmc_capture_dma_error(sdmmc);
-#endif
 			_sdmmc_reset(sdmmc);
 			return 0;
 		}
@@ -664,10 +627,6 @@ static int _sdmmc_send_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, bool is_data_presen
 		cmdflags |= SDHCI_CMD_ABORTCMD;
 	if (is_data_present)
 		cmdflags |= SDHCI_CMD_DATA;
-#ifdef EMUMMC_DDR200_COUNTED_WRITES
-	else
-		sdmmc->regs->trnmod &= ~(SDHCI_TRNS_AUTO_CMD12 | SDHCI_TRNS_AUTO_CMD23);
-#endif
 	sdmmc->regs->argument = cmd->arg;
 	sdmmc->regs->cmdreg = (cmd->cmd << 8) | cmdflags;
 
@@ -697,16 +656,12 @@ static int _sdmmc_tuning_execute_once(sdmmc_t *sdmmc, u32 cmd, u32 tap)
 	sdmmc->regs->norintsts = sdmmc->regs->norintsts;
 	sdmmc->regs->clkcon &= ~SDHCI_CLOCK_CARD_EN;
 
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 	if (tap != SDMMC_HW_TAP_TUNING)
 	{
 		sdmmc->regs->ventunctl0 &= ~TEGRA_MMC_VNDR_TUN_CTRL0_TAP_VAL_UPDATED_BY_HW;
 		sdmmc->regs->venclkctl   = (sdmmc->regs->venclkctl & 0xFF00FFFF) | (tap << 16);
 		sdmmc->regs->ventunctl0 |=  TEGRA_MMC_VNDR_TUN_CTRL0_TAP_VAL_UPDATED_BY_HW;
 	}
-#else
-	(void)tap;
-#endif
 
 	_sdmmc_send_tuning_cmd(sdmmc, cmd);
 	_sdmmc_commit_changes(sdmmc);
@@ -741,7 +696,6 @@ static int _sdmmc_tuning_execute_once(sdmmc_t *sdmmc, u32 cmd, u32 tap)
 	return 0;
 }
 
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 
 typedef struct _sdmmc_manual_tuning_t
 {
@@ -822,14 +776,6 @@ static int _sdmmc_manual_tuning_set_tap(sdmmc_t *sdmmc, sdmmc_manual_tuning_t *t
 	u32 best_tap = sdmmc_tuning_select_window(tuning->result, tuning->iter_done, &best_size);
 	int pass = best_size >= SDMMC_SAMPLE_WIN_SIZE_MIN;
 	u32 selected_tap = best_tap;
-#ifdef EMUMMC_FORCE_DDR200
-	/* After Horizon takes over, this card lost the high side of its full-rate
-	   window. Select an interior tap on the low side of the measured run. */
-	bool prefer_lower = sdmmc->ddr200_use_lower_tap &&
-		sdmmc->divisor != SDMMC_DDR200_RECOVERY_CARD_KHZ;
-	if (pass && prefer_lower)
-		selected_tap = sdmmc_tuning_lower_quarter(best_tap, best_size);
-#endif
 	if (pass) {
 		sdmmc_set_ddr200_tap(sdmmc, selected_tap);
 		selected_tap = (sdmmc->regs->venclkctl >> 16) & 0xFF;
@@ -843,20 +789,6 @@ static int _sdmmc_manual_tuning_set_tap(sdmmc_t *sdmmc, sdmmc_manual_tuning_t *t
 	if (!pass)
 		return 0;
 
-#ifdef EMUMMC_FORCE_DDR200
-	/* On a read CRC error, try a separate passing window first, then two
-	   interior taps from the winning window. Keep the eight-tap minimum. */
-	u32 start = sdmmc_tuning_window_start(best_tap, best_size);
-	for (u32 tap = start; tap < start + best_size; ++tap)
-		tuning->result[tap / 32] &= ~(1u << (tap % 32));
-	u32 other_size;
-	u32 other_tap = sdmmc_tuning_select_window(tuning->result, tuning->iter_done, &other_size);
-	if (other_size >= SDMMC_SAMPLE_WIN_SIZE_MIN)
-		sdmmc->ddr200_retry_taps[sdmmc->ddr200_retry_count++] = other_tap;
-	sdmmc->ddr200_retry_taps[sdmmc->ddr200_retry_count++] =
-		prefer_lower ? best_tap : sdmmc_tuning_lower_quarter(best_tap, best_size);
-	sdmmc->ddr200_retry_taps[sdmmc->ddr200_retry_count++] = start + best_size - 1 - best_size / 4;
-#endif
 	return 1;
 }
 
@@ -918,7 +850,6 @@ static int _sdmmc_tuning_execute_ddr200(sdmmc_t *sdmmc, u32 cmd)
 	return _sdmmc_manual_tuning_set_tap(sdmmc, &tuning);
 }
 
-#endif
 
 int sdmmc_tuning_execute(sdmmc_t *sdmmc, u32 type, u32 cmd)
 {
@@ -929,10 +860,8 @@ int sdmmc_tuning_execute(sdmmc_t *sdmmc, u32 type, u32 cmd)
 
 	switch (type)
 	{
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 	case SDHCI_TIMING_UHS_DDR200:
 		return _sdmmc_tuning_execute_ddr200(sdmmc, cmd);
-#endif
 
 	case SDHCI_TIMING_MMC_HS200:
 	case SDHCI_TIMING_MMC_HS400:
@@ -1053,10 +982,8 @@ static void _sdmmc_enable_interrupts(sdmmc_t *sdmmc)
 {
 	sdmmc->regs->norintstsen |= SDHCI_INT_DMA_END | SDHCI_INT_DATA_END | SDHCI_INT_RESPONSE;
 	sdmmc->regs->errintstsen |= SDHCI_ERR_INT_ALL_EXCEPT_ADMA_BUSPWR;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	if (sdmmc->dma_progress.mode == SdmmcDmaAdma2)
 		sdmmc->regs->errintstsen |= SDHCI_ERR_INT_ADMA_ERROR;
-#endif
 	sdmmc->regs->norintsts = sdmmc->regs->norintsts;
 	sdmmc->regs->errintsts = sdmmc->regs->errintsts;
 }
@@ -1105,9 +1032,7 @@ static int _sdmmc_wait_response(sdmmc_t *sdmmc)
 			break;
 		if (result != SDMMC_MASKINT_NOERROR || get_tmr_ms() > timeout)
 		{
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 			_sdmmc_capture_dma_error(sdmmc);
-#endif
 			_sdmmc_reset(sdmmc);
 			return 0;
 		}
@@ -1179,7 +1104,6 @@ static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 	u32 blkcnt = req->num_sectors;
 	if (blkcnt >= 0xFFFF)
 		blkcnt = 0xFFFF;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	bool adma = sdmmc->id == SDMMC_1 && !sdmmc->handoff_sdma && !sdmmc->wake_sdma &&
 		(sdmmc->regs->capareg & SDHCI_CAN_ADMA2);
 	if (adma) {
@@ -1188,13 +1112,10 @@ static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 		if (!blkcnt || (!req->is_multi_block && blkcnt < req->num_sectors))
 			return 0;
 	}
-#endif
 
 	u64 dma_address = 0;
-#ifdef EMUMMC_DDR200_READ_AHEAD
 	if (sdmmc->id == SDMMC_1 && !req->is_write && req->blksize == 512)
 		dma_address = sdmmc_read_ahead_dma(req->buf, blkcnt);
-#endif
 	if (dma_address)
 		sdmmc_memcpy_buf = false;
 	else
@@ -1235,7 +1156,6 @@ static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 
 	const u32 boundary = 512 * 1024;
 	u64 address_register = dma_address;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	sdmmc->dma_progress.mode = adma ? SdmmcDmaAdma2 : SdmmcDmaSdma512;
 	sdmmc->dma_progress.blocks = blkcnt;
 	sdmmc->dma_progress.block_bytes = req->blksize;
@@ -1254,16 +1174,13 @@ static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 	} else if (sdmmc->id == SDMMC_1) {
 		sdmmc->regs->hostctl &= ~SDHCI_CTRL_DMA_MASK;
 	}
-#endif
 	sdmmc->regs->admaaddr = (u32)address_register;
 	sdmmc->regs->admaaddr_hi = (u32)(address_register >> 32);
 
 	sdmmc->dma_addr_next = (dma_address + boundary) & ~((u64)boundary - 1);
 	sdmmc->dma_boundaries_left = ((dma_address & (boundary - 1)) + (u64)blkcnt * req->blksize) / boundary;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	if (adma)
 		sdmmc->dma_boundaries_left = 0;
-#endif
 	sdmmc->regs->blksize = req->blksize | (7 << 12);
 	sdmmc->regs->blkcnt = blkcnt;
 
@@ -1311,10 +1228,8 @@ static int _sdmmc_update_dma(sdmmc_t *sdmmc)
 			}
 			--sdmmc->dma_boundaries_left;
 			++sdmmc->dma_resumes;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 			if (sdmmc->id == SDMMC_1)
 				ddr_trace_sdma_restart(sdmmc->handoff_sdma);
-#endif
 			sdmmc->regs->admaaddr = (u32)sdmmc->dma_addr_next;
 			sdmmc->regs->admaaddr_hi = (u32)(sdmmc->dma_addr_next >> 32);
 			sdmmc->dma_addr_next += 512 * 1024;
@@ -1331,16 +1246,13 @@ static int _sdmmc_update_dma(sdmmc_t *sdmmc)
 		}
 	}
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	_sdmmc_capture_dma_error(sdmmc);
-#endif
 	_sdmmc_reset(sdmmc);
 	return 0;
 }
 
 static int _sdmmc_execute_cmd_complete(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 blkcnt, u32 *blkcnt_out, int result);
 
-#ifdef EMUMMC_DDR200_STREAM
 enum { SdmmcAsyncIssued = 2 };
 /* One SDMMC1 read may stay in flight after the FS call returns. Every
    storage entry finishes it under the emuMMC locks before using the host. */
@@ -1354,7 +1266,6 @@ static struct {
 	sdmmc_req_t req;
 } _async;
 static bool _async_issue;
-#endif
 
 static int _sdmmc_execute_cmd_inner(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out, u64 *dma_us)
 {
@@ -1417,7 +1328,6 @@ DPRINTF("rsp(%d): %08X, %08X, %08X, %08X\n", result,
 				u32 detail = cmd->cmd == SD_SWITCH ? ((cmd->arg >> 16) & 0x8000) | (cmd->arg & 0x0fff) : blkcnt;
 				ddr_trace_stage(DdrDma, ((u32)cmd->cmd << 16) | detail);
 			}
-#ifdef EMUMMC_DDR200_STREAM
 			/* The card has accepted the command and the ADMA2 engine owns the
 			   transfer. Return now and let the caller finish it later. */
 			if (_async_issue) {
@@ -1425,7 +1335,6 @@ DPRINTF("rsp(%d): %08X, %08X, %08X, %08X\n", result,
 				_async.memcpy_buf = sdmmc_memcpy_buf;
 				return SdmmcAsyncIssued;
 			}
-#endif
 			u64 dma_start = dma_us ? get_tmr_us() : 0;
 			result = _sdmmc_update_dma(sdmmc);
 			if (dma_us)
@@ -1729,8 +1638,6 @@ int sdmmc_init(sdmmc_t *sdmmc, u32 id, u32 power, u32 bus_width, u32 type, int p
 	return 0;
 }
 
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 bool sdmmc_recalibrate_ddr200_pads(sdmmc_t *host)
 {
 	if (host->id != SDMMC_1 || host->powersave_enabled || host->clock_stopped ||
@@ -1745,7 +1652,6 @@ bool sdmmc_recalibrate_ddr200_pads(sdmmc_t *host)
 	_sdmmc_autocal_execute(host, SDMMC_POWER_1_8);
 	return true;
 }
-#endif
 
 void sdmmc_ddr200_restore_host_cfg(sdmmc_t *sdmmc)
 {
@@ -1780,7 +1686,6 @@ void sdmmc_ddr200_restore_host_cfg(sdmmc_t *sdmmc)
 
 	_sdmmc_autocal_execute(sdmmc, SDMMC_POWER_1_8);
 }
-#endif
 
 void sdmmc1_disable_power()
 {
@@ -1845,7 +1750,6 @@ void sdmmc_init_cmd(sdmmc_cmd_t *cmdbuf, u16 cmd, u32 arg, u32 rsp_type, u32 che
 static int _sdmmc_execute_cmd_finish(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out,
 	int result, bool sample, u64 started, u64 dma_us, int should_disable_sd_clock, u8 dma_select, u16 adma_irq);
 
-#ifdef EMUMMC_DDR200_STREAM
 bool sdmmc_async_pending(const sdmmc_t *sdmmc)
 {
 	return sdmmc->id == SDMMC_1 && _async.pending;
@@ -1877,7 +1781,6 @@ int sdmmc_finish_read_async(sdmmc_t *sdmmc, u32 *blkcnt_out)
 	return _sdmmc_execute_cmd_finish(sdmmc, &_async.cmd, &_async.req, blkcnt_out, result, false,
 		_async.started, dma_us, _async.disable_clock, _async.dma_select, _async.adma_irq);
 }
-#endif
 
 int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out)
 {
@@ -1886,14 +1789,10 @@ int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *b
 	sdmmc->command_auto_stop_error = 0;
 	sdmmc->dma_resumes = 0;
 	bool sd_data = sdmmc->id == SDMMC_1 && req;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	sdmmc->dma_progress = (sdmmc_dma_progress_t){0};
-#endif
 	if (!sdmmc->card_clock_enabled) {
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 		if (sd_data)
 			ddr_trace_io_error(sdmmc, cmd->cmd, req->num_sectors);
-#endif
 		return 0;
 	}
 	bool sample = sd_data && req->blksize == 512;
@@ -1915,12 +1814,9 @@ int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *b
 
 	u8 dma_select = 0;
 	u16 adma_irq = 0;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	dma_select = sd_data ? sdmmc->regs->hostctl & SDHCI_CTRL_DMA_MASK : 0;
 	adma_irq = sd_data ? sdmmc->regs->errintstsen & SDHCI_ERR_INT_ADMA_ERROR : 0;
-#endif
 	int result = _sdmmc_execute_cmd_inner(sdmmc, cmd, req, blkcnt_out, sample ? &dma_us : NULL);
-#ifdef EMUMMC_DDR200_STREAM
 	if (result == SdmmcAsyncIssued) {
 		_async.pending = true;
 		_async.sample = sample;
@@ -1934,7 +1830,6 @@ int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *b
 			*blkcnt_out = _async.blkcnt;
 		return 1;
 	}
-#endif
 	return _sdmmc_execute_cmd_finish(sdmmc, cmd, req, blkcnt_out, result, sample, started, dma_us,
 		should_disable_sd_clock, dma_select, adma_irq);
 }
@@ -1943,12 +1838,6 @@ static int _sdmmc_execute_cmd_finish(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req
 	int result, bool sample, u64 started, u64 dma_us, int should_disable_sd_clock, u8 dma_select, u16 adma_irq)
 {
 	bool sd_data = sdmmc->id == SDMMC_1 && req;
-#ifndef EMUMMC_DDR200_ADMA_PROBE
-	(void)dma_select;
-	(void)adma_irq;
-	(void)sd_data;
-	(void)cmd;
-#else
 	if (sd_data) {
 		sdmmc->regs->hostctl = (sdmmc->regs->hostctl & ~SDHCI_CTRL_DMA_MASK) | dma_select;
 		sdmmc->regs->errintstsen = (sdmmc->regs->errintstsen & ~SDHCI_ERR_INT_ADMA_ERROR) | adma_irq;
@@ -1957,7 +1846,6 @@ static int _sdmmc_execute_cmd_finish(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req
 	}
 	if (!result && sd_data)
 		ddr_trace_io_error(sdmmc, cmd->cmd, req->num_sectors);
-#endif
 	usleep((8000 + sdmmc->divisor - 1) / sdmmc->divisor);
 
 	if (should_disable_sd_clock)

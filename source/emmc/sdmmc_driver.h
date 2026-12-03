@@ -198,9 +198,6 @@
 #define SDHCI_TIMING_MMC_HS102  14
 #define SDHCI_TIMING_UHS_DDR200 15
 
-#if defined(EMUMMC_DDR200_COUNTED_WRITES) && !defined(EMUMMC_DDR200_ADMA_PROBE)
-#error "EMUMMC_DDR200_COUNTED_WRITES requires EMUMMC_DDR200_ADMA_PROBE"
-#endif
 
 #define SDMMC_DDR200_PLLP_SRC_KHZ 408000
 #if !defined(EMUMMC_DDR200_SRC_KHZ)
@@ -223,7 +220,6 @@
 /*! Helper for SWITCH command argument. */
 #define SDMMC_SWITCH(mode, index, value) (((mode) << 24) | ((index) << 16) | ((value) << 8))
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 enum SdmmcDmaMode { SdmmcDmaDefault, SdmmcDmaSdma512, SdmmcDmaAdma2 = 3 };
 
 enum {
@@ -249,7 +245,6 @@ typedef struct {
     u8 adma_error;
     bool sampled;
 } sdmmc_dma_progress_t;
-#endif
 
 /*! SDMMC controller context. */
 typedef struct _sdmmc_t
@@ -276,13 +271,11 @@ typedef struct _sdmmc_t
 	u64 dma_addr_next;
 	u32 dma_boundaries_left;
 	u32 dma_resumes;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 	bool prefetch;
 	bool handoff_sdma, wake_sdma;
 	u8 wake_commands;
 	bool wake_pending;
 	sdmmc_dma_progress_t dma_progress;
-#endif
 	u32 rsp[4];
 	u32 rsp3;
 	int t210b01;
@@ -290,14 +283,12 @@ typedef struct _sdmmc_t
 	int autocal_fallback;
 } sdmmc_t;
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 static inline bool sdmmc_adma2_supported(const sdmmc_t *host)
 {
 	const u16 addressing = SDHCI_HOST_VERSION_4_EN | SDHCI_ADDRESSING_64BIT_EN;
 	return host->id == SDMMC_1 && (host->regs->hcver & 0xff) >= 3 &&
 		(host->regs->capareg & SDHCI_CAN_ADMA2) && (host->regs->hostctl2 & addressing) == addressing;
 }
-#endif
 
 /*! SDMMC command. */
 typedef struct _sdmmc_cmd_t
@@ -326,17 +317,10 @@ u32  sdmmc_get_bus_width(sdmmc_t *sdmmc);
 void sdmmc_set_bus_width(sdmmc_t *sdmmc, u32 bus_width);
 void sdmmc_save_tap_value(sdmmc_t *sdmmc);
 int  sdmmc_setup_clock(sdmmc_t *sdmmc, u32 type);
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 bool sdmmc_recalibrate_ddr200_pads(sdmmc_t *sdmmc);
-#endif
-#ifdef EMUMMC_DDR200_DLL_DIAG
-int sdmmc_ddr200_dll_probe(sdmmc_t *host);
-#endif
 int  sdmmc_setup_ddr200_clock(sdmmc_t *sdmmc, bool reduced);
 void sdmmc_set_ddr200_tap(sdmmc_t *sdmmc, u32 tap);
 u32 sdmmc_scan_ddr200(sdmmc_t *sdmmc, u32 first, u32 end, u32 raw[4], u32 complete[4]);
-#endif
 void sdmmc_card_clock_powersave(sdmmc_t *sdmmc, int powersave_enable);
 int  sdmmc_get_rsp(sdmmc_t *sdmmc, u32 *rsp, u32 size, u32 type);
 int  sdmmc_tuning_execute(sdmmc_t *sdmmc, u32 type, u32 cmd);
@@ -348,17 +332,10 @@ int  sdmmc_init(sdmmc_t *sdmmc, u32 id, u32 power, u32 bus_width, u32 type, int 
 void sdmmc_end(sdmmc_t *sdmmc);
 void sdmmc_init_cmd(sdmmc_cmd_t *cmdbuf, u16 cmd, u32 arg, u32 rsp_type, u32 check_busy);
 int  sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out);
-#ifdef EMUMMC_DDR200_STREAM
-#ifndef EMUMMC_DDR200_ADMA_PROBE
-#error "EMUMMC_DDR200_STREAM requires EMUMMC_DDR200_ADMA_PROBE"
-#endif
 bool sdmmc_async_pending(const sdmmc_t *sdmmc);
 int  sdmmc_execute_read_async(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out);
 int  sdmmc_finish_read_async(sdmmc_t *sdmmc, u32 *blkcnt_out);
-#endif
 int  sdmmc_enable_low_voltage(sdmmc_t *sdmmc);
-#ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 void sdmmc_ddr200_restore_host_cfg(sdmmc_t *sdmmc);
-#endif
 
 #endif

@@ -61,9 +61,7 @@ volatile Handle *sdmmc_das_handle;
 file_based_ctxt f_emu;
 static bool fat_mounted = false;
 static bool native_sd_opened;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 static bool native_ddr_verified;
-#endif
 static unsigned native_sd_transitions;
 
 enum { BootPowerRecoveryLimit = 2, BootPowerWindowUs = 10000000 };
@@ -72,10 +70,6 @@ static bool wait_for_native;
 static u64 boot_power_deadline;
 static u32 boot_power_recoveries;
 
-#ifdef EMUMMC_DDR200_MATRIX
-static u64 matrix_next_step;
-static bool matrix_finished;
-#endif
 
 static bool _ddr200_power_ready(void)
 {
@@ -118,9 +112,7 @@ static bool _ddr200_reassert(int mmc_id)
     if (!sd_storage.ddr.capable)
         return sdmmc_ddr200_profile_ready(&sd_storage) && !wait_for_native;
     if (!_ddr200_power_ready()) {
-#if defined(EMUMMC_DDR200_READ_AHEAD) || defined(EMUMMC_DDR200_ADMA_PROBE)
         sdmmc_reset_private_dma();
-#endif
         if (!boot_power_window_closed && !sdmmc_get_sd_power_enabled())
             return _ddr200_recover_boot_power();
 
@@ -146,21 +138,16 @@ static bool _ddr200_reassert(int mmc_id)
         return true;
 
     ddr_trace_host(DdrReassert, &sd_sdmmc);
-#if defined(EMUMMC_DDR200_READ_AHEAD) || defined(EMUMMC_DDR200_ADMA_PROBE)
     sdmmc_reset_private_dma();
-#endif
     clock_sdmmc_invalidate_clock_source(SDMMC_1);
     bool resuming = sd_storage.ddr.resume_rate != DdrRateUnknown;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     bool wake = resuming || sd_sdmmc.wake_pending || native_ddr_verified;
     if (wake && !sd_sdmmc.wake_pending)
         ddr_trace_wake_host(&sd_sdmmc);
-#endif
     if (resuming)
         ddr_trace_power(DdrPowerReasserting, true);
     bool ready = sdmmc_ddr200_handoff(&sd_storage);
     wait_for_native = !ready;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     native_ddr_verified |= ready;
     if (wake) {
         ddr_trace_wake(WakeReassert, sd_storage.ddr.rate, !ready);
@@ -169,21 +156,8 @@ static bool _ddr200_reassert(int mmc_id)
         sd_sdmmc.wake_pending = false;
         sd_sdmmc.wake_commands = 8;
     }
-#endif
     if (resuming)
         ddr_trace_power(DdrPowerReasserted, ready);
-#ifdef EMUMMC_DDR200_MATRIX
-#ifdef EMUMMC_DDR200_DLL_DIAG
-    if (ready && sd_storage.ddr.rate == DdrRateFull) {
-        sdmmc_ddr200_matrix_restart();
-        matrix_finished = false;
-        matrix_next_step = get_tmr_us();
-    }
-#else
-    if (ready && sd_storage.ddr.rate >= DdrRateReduced && !matrix_next_step)
-        matrix_next_step = get_tmr_us() + 20000000;
-#endif
-#endif
     return ready;
 }
 
@@ -356,11 +330,7 @@ bool sdmmc_initialize(void)
 {
     if (!storageSDinitialized)
     {
-#ifdef EMUMMC_FORCE_DDR200
-        int retries = 1;
-#else
         int retries = 3;
-#endif
         while (retries)
         {
             if (nx_sd_initialize(false))
@@ -379,10 +349,6 @@ bool sdmmc_initialize(void)
             retries--;
         }
 
-#ifdef EMUMMC_FORCE_DDR200
-        if (!storageSDinitialized)
-            fatal_abort(Fatal_InitSD);
-#endif
     }
 
     return storageSDinitialized;
@@ -409,10 +375,8 @@ sdmmc_accessor_t *sdmmc_accessor_get(int mmc_id)
     return _this;
 }
 
-#ifdef EMUMMC_DDR200_STREAM
 /* Thread whose SD read may skip the lock-time wait for a stream read. */
 static volatile uintptr_t stream_defer_thread;
-#endif
 
 void mutex_lock_handler(int mmc_id)
 {
@@ -425,12 +389,10 @@ void mutex_lock_handler(int mmc_id)
     ddr_watchdog_phase(thread, DdrOpWaitNand);
     lock_mutex(nand_mutex);
     ddr_watchdog_phase(thread, DdrOpRunning);
-#ifdef EMUMMC_DDR200_STREAM
     /* A background stream read may still own SDMMC1. Only the SD read
        hook may defer this wait; it waits itself unless the data is ready. */
     if (stream_defer_thread != thread)
         sdmmc_read_ahead_quiesce();
-#endif
 }
 
 void mutex_unlock_handler(int mmc_id)
@@ -442,22 +404,6 @@ void mutex_unlock_handler(int mmc_id)
         unlock_mutex(sd_mutex);
 }
 
-#ifdef EMUMMC_DDR200_MATRIX
-static void _ddr200_matrix_poll(void)
-{
-    if (matrix_finished || !matrix_next_step)
-        return;
-    if (ddr_watchdog_matrix_cancelled()) {
-        matrix_finished = true;
-        sdmmc_ddr200_matrix_skip(&sd_storage);
-        return;
-    }
-    if (get_tmr_us() < matrix_next_step)
-        return;
-    matrix_finished = !sdmmc_ddr200_matrix_step(&sd_storage);
-    matrix_next_step = get_tmr_us() + 20000;
-}
-#endif
 
 int sdmmc_nand_get_active_partition_index()
 {
@@ -571,9 +517,7 @@ static uint64_t controller_open(int mmc_id)
 
         mutex_lock_handler(FS_SDMMC_EMMC);
         ++native_sd_transitions;
-#if defined(EMUMMC_DDR200_READ_AHEAD) || defined(EMUMMC_DDR200_ADMA_PROBE)
         sdmmc_reset_private_dma();
-#endif
         _ddr200_close_boot_power_window();
         bool trace_open = sd_storage.initialized;
         if (trace_open) {
@@ -588,14 +532,12 @@ static uint64_t controller_open(int mmc_id)
         mutex_lock_handler(FS_SDMMC_EMMC);
         --native_sd_transitions;
         native_sd_opened = !result;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
         if (sd_sdmmc.wake_pending) {
             ddr_trace_wake(WakeOpen, 0, result);
             ddr_trace_wake_host(&sd_sdmmc);
             if (result)
                 fatal_abort(Fatal_DdrWake);
         }
-#endif
         if (sd_storage.initialized) {
             bool retained_ddr = sd_storage.ddr.ready && _ddr200_power_ready() &&
                 (sd_sdmmc.regs->hostctl2 & 7) == UHS_DDR50_BUS_SPEED;
@@ -640,25 +582,19 @@ static uint64_t controller_close(int mmc_id)
                 _current_accessor = sd;
                 ddr_trace_stage(DdrNativeClose, 0);
                 ddr_trace_power(DdrPowerClosing, true);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
                 sd_sdmmc.wake_commands = 0;
                 sd_sdmmc.wake_pending = true;
                 ddr_trace_wake(WakeSuspend, 0, 0);
-#endif
                 bool standard = !sd_storage.ddr.capable ||
                     (_ddr200_power_ready() && sdmmc_ddr200_prepare_suspend(&sd_storage));
                 ddr_trace_power(DdrPowerHandback, standard);
-#if defined(EMUMMC_DDR200_READ_AHEAD) || defined(EMUMMC_DDR200_ADMA_PROBE)
                 /* Retire private DMA mappings after the final FS-owned
                    command, before Horizon can close the address space. */
                 sdmmc_reset_private_dma();
-#endif
-#ifdef EMUMMC_DDR200_ADMA_PROBE
                 if (!standard) {
                     ddr_trace_wake(WakeFailed, WakeSuspend, 1);
                     fatal_abort(Fatal_DdrWake);
                 }
-#endif
             }
             _current_accessor = previous;
             mutex_unlock_handler(FS_SDMMC_EMMC);
@@ -672,11 +608,9 @@ static uint64_t controller_close(int mmc_id)
                 native_sd_opened = result != 0;
                 ddr_trace_stage(DdrNativeClose, result);
                 ddr_trace_power(DdrPowerClosed, !result);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
                 ddr_trace_wake(WakeClose, 0, result);
                 if (result)
                     fatal_abort(Fatal_DdrWake);
-#endif
                 mutex_unlock_handler(FS_SDMMC_EMMC);
             }
         }
@@ -700,25 +634,17 @@ static bool _sdmmc_prepare_io(int mmc_id, sdmmc_accessor_t *accessor)
             if (!_sdmmc_ensure_initialized())
                 return false;
             if (_ddr200_reassert(mmc_id)) {
-#ifdef EMUMMC_DDR200_MATRIX
-                if (mmc_id == FS_SDMMC_SD)
-                    _ddr200_matrix_poll();
-                if (!sdmmc_ddr200_profile_ready(&sd_storage))
-                    return false;
-#endif
                 return mmc_id != FS_SDMMC_EMMC || _file_based_ensure_mounted();
             }
         }
         bool pending = native_sd_transitions ||
             (wait_for_native && (!native_sd_opened || !_ddr200_power_ready()));
         if (!pending || get_tmr_us() >= deadline) {
-#ifdef EMUMMC_DDR200_ADMA_PROBE
             if (sd_sdmmc.wake_pending) {
                 ddr_trace_wake_host(&sd_sdmmc);
                 ddr_trace_wake(WakeFailed, WakeReassert, pending ? 2 : 1);
                 fatal_abort(Fatal_DdrWake);
             }
-#endif
             return false;
         }
         mutex_unlock_handler(mmc_id);
@@ -738,7 +664,6 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
     {
         if (mmc_id == FS_SDMMC_EMMC || mmc_id == FS_SDMMC_SD)
         {
-#ifdef EMUMMC_DDR200_STREAM
             if (mmc_id == FS_SDMMC_SD)
                 stream_defer_thread = (uintptr_t)armGetTls();
             bool prepared = _sdmmc_prepare_io(mmc_id, _this);
@@ -747,12 +672,6 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
                 bufSize >= (u64)num_sectors * 512)))
                 sdmmc_read_ahead_quiesce();
             if (!prepared) {
-#else
-            if (!_sdmmc_prepare_io(mmc_id, _this)) {
-#endif
-#ifdef EMUMMC_FORCE_DDR200
-                fatal_abort(Fatal_DdrReassert);
-#endif
                 mutex_unlock_handler(mmc_id);
                 return FS_READ_WRITE_ERROR;
             }
@@ -769,16 +688,12 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
                 return 0;
             }
 
-#ifdef EMUMMC_FORCE_DDR200
-            fatal_abort(Fatal_DdrRead);
-#endif
             mutex_unlock_handler(mmc_id);
             return FS_READ_WRITE_ERROR;
         }
 
         if (mmc_id == FS_SDMMC_SD)
         {
-#ifdef EMUMMC_DDR200_STREAM
             bool streamable = native_sd_opened && boot_power_window_closed &&
                 bufSize >= (u64)num_sectors * 512;
             if (streamable ? sdmmc_stream_read(&sd_storage, *sdmmc_das_handle, sector, num_sectors, buf) :
@@ -790,13 +705,7 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
             }
             mutex_unlock_handler(mmc_id);
             return FS_READ_WRITE_ERROR;
-#endif
             bool read_ahead = false;
-#if defined(EMUMMC_DDR200_READ_AHEAD) && !defined(EMUMMC_DDR200_STREAM)
-            read_ahead = native_sd_opened && boot_power_window_closed &&
-                bufSize >= (u64)num_sectors * 512 &&
-                sdmmc_read_ahead(&sd_storage, *sdmmc_das_handle, sector, num_sectors, buf);
-#endif
             if (read_ahead || sdmmc_storage_read(&sd_storage, sector, num_sectors, buf))
             {
                 ddr_trace_io(false);
@@ -804,9 +713,6 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
                 return 0;
             }
 
-#ifdef EMUMMC_FORCE_DDR200
-            fatal_abort(Fatal_DdrRead);
-#endif
             mutex_unlock_handler(mmc_id);
             return FS_READ_WRITE_ERROR;
         }
@@ -831,9 +737,6 @@ static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int n
         if (mmc_id == FS_SDMMC_EMMC)
         {
             if (!_sdmmc_prepare_io(mmc_id, _this)) {
-#ifdef EMUMMC_FORCE_DDR200
-                fatal_abort(Fatal_DdrReassert);
-#endif
                 mutex_unlock_handler(mmc_id);
                 return FS_READ_WRITE_ERROR;
             }
@@ -847,9 +750,6 @@ static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int n
                 return 0;
             }
 
-#ifdef EMUMMC_FORCE_DDR200
-            fatal_abort(Fatal_DdrWrite);
-#endif
             mutex_unlock_handler(mmc_id);
             return FS_READ_WRITE_ERROR;
         }
@@ -857,9 +757,6 @@ static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int n
         if (mmc_id == FS_SDMMC_SD)
         {
             if (!_sdmmc_prepare_io(mmc_id, _this)) {
-#ifdef EMUMMC_FORCE_DDR200
-                fatal_abort(Fatal_DdrReassert);
-#endif
                 mutex_unlock_handler(mmc_id);
                 return FS_READ_WRITE_ERROR;
             }
@@ -873,9 +770,6 @@ static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int n
                 return 0;
             }
 
-#ifdef EMUMMC_FORCE_DDR200
-            fatal_abort(Fatal_DdrWrite);
-#endif
             mutex_unlock_handler(mmc_id);
             return FS_READ_WRITE_ERROR;
         }

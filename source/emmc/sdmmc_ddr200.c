@@ -110,7 +110,6 @@ static bool verify_tap(sdmmc_storage_t *storage, ddr_eye_t eye, u32 sector, unsi
     return ok;
 }
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 /* Only a guarded tap can be installed. Other passing taps can supply the
    independent checksum or expose why the full-rate eye cannot be used. */
 static unsigned verify_full_rate(sdmmc_storage_t *storage, const ddr_history_t *history,
@@ -201,7 +200,6 @@ static unsigned verify_full_rate(sdmmc_storage_t *storage, const ddr_history_t *
     policy->tune_failure = ok ? DdrDropUnknown : DdrDropClockSetup;
     return ok ? applied : SDMMC_INVALID_TAP;
 }
-#endif
 
 static ddr_eye_t scan_eye(sdmmc_storage_t *storage, const ddr_history_t *history,
                           bool local, u32 *raw, u32 *passing, u32 *samples)
@@ -227,7 +225,6 @@ static ddr_eye_t scan_eye(sdmmc_storage_t *storage, const ddr_history_t *history
     return eye;
 }
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 static ddr_eye_t scan_after_pad_calibration(sdmmc_storage_t *storage, ddr_eye_t before)
 {
     ddr_history_t hint = {.eyes = {before}, .count = 1};
@@ -245,7 +242,6 @@ static ddr_eye_t scan_after_pad_calibration(sdmmc_storage_t *storage, ddr_eye_t 
     ddr_trace_pad_recalibration(before, eye, storage->sdmmc->autocal_fallback);
     return eye;
 }
-#endif
 
 static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, bool local,
                   u32 sector, int failed_tap, const u32 failed[4])
@@ -253,11 +249,9 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
     ddr_policy_t *policy = &storage->ddr;
     sdmmc_t *host = storage->sdmmc;
     bool reduced = rate == DdrRateReduced;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     policy->tune_failure = DdrDropLinkLost;
     policy->tune_probes = 0;
     policy->tune_eye = (ddr_eye_t){DdrTapCount, 0};
-#endif
     ddr_history_t *history = &policy->history[reduced];
     if (policy->rate == DdrRateUnknown)
         return false;
@@ -265,9 +259,7 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
     policy->rate = rate;
     if (clock_changed) {
         if (!sdmmc_setup_ddr200_clock(host, reduced)) {
-#ifdef EMUMMC_DDR200_ADMA_PROBE
             policy->tune_failure = DdrDropClockSetup;
-#endif
             policy->rate = DdrRateUnknown;
             return false;
         }
@@ -284,7 +276,6 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
         eye = scan_eye(storage, history, local, raw, passing, &samples);
     }
     bool recalibrated = false;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     unsigned baseline_width = ddr_eye_width(eye);
     if (rate == DdrRateFull && (kind == DdrSweepTrack || kind == DdrSweepRecovery) &&
         !policy->narrow_recalibrated && !host->handoff_sdma && !host->wake_pending && !host->wake_commands &&
@@ -293,7 +284,6 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
         policy->narrow_recalibrated = recalibrated = true;
         eye = scan_after_pad_calibration(storage, eye);
     }
-#endif
     ddr_eye_t previous = history->eyes[0];
     bool had_eye = history->count != 0;
     if (ddr_eye_width(eye))
@@ -303,12 +293,8 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
     bool tracking = kind == DdrSweepTrack && !clock_changed;
     bool runtime_full = rate == DdrRateFull && kind != DdrSweepInitial;
     unsigned width = ddr_eye_width(eye);
-    if (rate == DdrRateFull)
-        policy->last_sweep_us = get_tmr_us();
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     policy->tune_eye = eye;
     policy->tune_failure = width ? DdrDropMargin : DdrDropNoEye;
-#endif
     bool narrow = runtime_full && width >= 2 * DdrNarrowMargin + 1 && width < 2 * DdrTapMargin + 1;
     unsigned guard = narrow ? DdrNarrowMargin : DdrTapMargin;
     unsigned applied = SDMMC_INVALID_TAP;
@@ -328,12 +314,10 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
         if (failed_tap >= 0)
             exclude_tap(tried, failed_tap);
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
         if (runtime_full && !host->handoff_sdma) {
             policy->narrow_pair = false;
             applied = verify_full_rate(storage, history, eye, sector, guard, tried);
         } else
-#endif
         for (unsigned attempt = 0; attempt < 2; ++attempt) {
             int tap = ddr_pick_tap(history, tried, guard, runtime_full);
             if (tap < 0 || policy->rate == DdrRateUnknown)
@@ -391,21 +375,6 @@ static bool enter_ddr(sdmmc_storage_t *storage, u8 status[64])
        stays at SDR12. The status block uses the preceding signaling. */
     const u32 no_drive_change = 0x00ffffef;
     u32 arg = no_drive_change;
-#if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_HEKATE_TUNING)
-    /* Try the advertised card drive settings while the bus is still SDR. */
-    const u8 drives[] = {
-        SD_SET_DRIVER_TYPE_A,
-    };
-    for (unsigned i = 0; i < sizeof(drives); ++i) {
-        u8 drive = drives[i];
-        u32 candidate = (no_drive_change & ~(15u << 8)) | ((u32)drive << 8);
-        if ((storage->ddr.drive_support & (1u << drive)) &&
-            check_ddr_switch(storage, status, candidate) && (status[15] & 15) == drive) {
-            arg = candidate;
-            break;
-        }
-    }
-#endif
     if (arg == no_drive_change && !check_ddr_switch(storage, status, arg))
         return false;
     if (!sdmmc_sd_switch(storage, status, arg | 0x80000000) || status[16] != 0xe0) {
@@ -454,14 +423,12 @@ static bool set_sdr104(sdmmc_storage_t *storage, u8 status[64])
         sdmmc_storage_wait_ready(storage, get_tmr_us() + 100000);
 }
 
-static bool fallback(sdmmc_storage_t *storage, enum DdrRate from, u8 status[64])
+/* There is no SDR104 fallback: retrain 199.68 MHz with a full sweep. If
+   the card's mode is unknown, switch it into DDR200 again from SDR12. */
+static bool fallback(sdmmc_storage_t *storage, u8 status[64])
 {
     ddr_policy_t *policy = &storage->ddr;
     policy->ready = false;
-#ifdef EMUMMC_DDR200_ONLY
-    /* No SDR104 fallback: retrain 199.68 MHz with a full sweep. If the
-       card's mode is unknown, switch it into DDR200 again from SDR12. */
-    (void)from;
     memset(policy->history, 0, sizeof(policy->history));
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
         if (policy->rate != DdrRateFull && !enter_from_sdr104(storage, status))
@@ -476,28 +443,6 @@ static bool fallback(sdmmc_storage_t *storage, enum DdrRate from, u8 status[64])
         }
         policy->rate = DdrRateUnknown;
     }
-#elif !defined(EMUMMC_FORCE_DDR200)
-    if (from == DdrRateFull) {
-        policy->unstable = true;
-        policy->retry_at = get_tmr_us() + ddr_retry_delay(policy->upgrades);
-    }
-    enum DdrRate next = ddr_failure_next(from);
-    if (next == DdrRateSdr104 && policy->rate != DdrRateUnknown) {
-#ifdef EMUMMC_DDR200_ADMA_PROBE
-        if (policy->rate >= DdrRateReduced)
-            ddr_trace_clock_drop(policy->rate, next, policy->tune_failure, policy->tune_probes, policy->tune_eye);
-#endif
-        ddr_trace_ladder(next, false, policy->unstable, policy->upgrades);
-        if (set_sdr104(storage, status)) {
-            policy->ready = true;
-            storage->csd.busspeed = 104;
-            ddr_trace_stage(DdrReady, storage->sdmmc->divisor);
-            policy->blocks = policy->busy_us = 0;
-            ddr_trace_ladder(next, true, policy->unstable, policy->upgrades);
-            return true;
-        }
-    }
-#endif
     ddr_trace_ladder(policy->rate, false, policy->unstable, policy->upgrades);
     return false;
 }
@@ -507,19 +452,13 @@ bool sdmmc_ddr200_initial(sdmmc_storage_t *storage, const u8 *functions)
     u8 status[64];
     if (!(((u16)functions[10] << 8 | functions[11]) & SD_MODE_UHS_DDR200))
         return false;
-    bool supports_sdr104 = functions[13] & SD_MODE_UHS_SDR104;
     remember_functions(storage, functions);
     /* Boot starts in standard SD signaling. A rejected CHECK leaves it
        there. An ambiguous DDR200 SET invalidates this state in enter_ddr. */
     storage->ddr.rate = DdrRateSdr104;
     if (!enter_ddr(storage, status) ||
         !train(storage, DdrRateFull, DdrSweepInitial, false, 0, -1))
-#ifdef EMUMMC_DDR200_ONLY
-        return (void)supports_sdr104, fallback(storage, DdrRateFull, status) &&
-            (storage->ddr.capable = true);
-#else
-        return supports_sdr104 && fallback(storage, DdrRateFull, status);
-#endif
+        return fallback(storage, status) && (storage->ddr.capable = true);
     storage->ddr.capable = true;
     storage->csd.busspeed = 200;
     ddr_trace_ladder(DdrRateFull, true, false, 0);
@@ -556,9 +495,7 @@ static bool train_retained_ddr(sdmmc_storage_t *storage, enum DdrRate rate)
     storage->ddr.rate = ready ? rate : DdrRateUnknown;
     bool verified = ready && train(storage, rate, DdrSweepHandoff, true, 0, -1);
     host->deadline_us = old;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     ddr_trace_wake(WakeRetained, rate, (clock ? 1 : 0) | (ready ? 2 : 0) | (verified ? 4 : 0));
-#endif
     return verified;
 }
 
@@ -568,11 +505,9 @@ static bool restore_retained_ddr(sdmmc_storage_t *storage, enum DdrRate requeste
        DDR200 link before relying on it to carry the SDR104 switch. */
     bool ok = train_retained_ddr(storage, requested);
     ddr_trace_power(DdrPowerRetained, ok);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     if (!ok)
         storage->ddr.tune_failure = DdrDropWakeCheck;
-#endif
-    return ok || fallback(storage, requested, status);
+    return ok || fallback(storage, status);
 }
 
 bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage)
@@ -583,13 +518,11 @@ bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage)
     char *dma = borrow_dma(1, backup);
     if (!dma)
         return false;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     /* Horizon owns the SD address space during the handoff. Use its
        existing DMA buffers until the card and host agree on the mode. */
     bool previous_sdma = host->handoff_sdma;
     host->handoff_sdma = true;
     policy->narrow_pair = false;
-#endif
     u64 old = begin_budget(host, 1500000);
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
     enum DdrRate requested = policy->resume_rate;
@@ -617,7 +550,7 @@ bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage)
             ok = train(storage, requested, DdrSweepHandoff, false, 0, -1);
         }
         if (!ok)
-            ok = fallback(storage, requested, status);
+            ok = fallback(storage, status);
     } else if (standard) {
         /* Horizon has already completed its native SDR104 init. Reuse the
            standard timing while keeping our serialized emuMMC transport. */
@@ -633,9 +566,7 @@ bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage)
     restore_dma(dma, backup, sizeof(backup));
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_ENABLE);
     host->deadline_us = old;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     host->handoff_sdma = previous_sdma;
-#endif
     policy->ready = ok;
     if (ok) {
         storage->csd.busspeed = policy->rate >= DdrRateReduced ? 200 : 104;
@@ -663,24 +594,18 @@ bool sdmmc_ddr200_prepare_suspend(sdmmc_storage_t *storage)
     sdmmc_t *host = storage->sdmmc;
     u64 old = begin_budget(host, 350000);
     bool powersave = host->powersave_enabled;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     bool previous_sdma = host->handoff_sdma;
     host->handoff_sdma = true;
-#endif
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
     bool ok = sdmmc_storage_wait_ready(storage, get_tmr_us() + 50000) &&
         set_sdr104(storage, status);
     restore_dma(dma, backup, sizeof(backup));
     sdmmc_card_clock_powersave(host, powersave);
     host->deadline_us = old;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     host->handoff_sdma = previous_sdma;
-#endif
     policy->ready = ok;
     if (ok) {
-#ifdef EMUMMC_DDR200_ADMA_PROBE
         ddr_trace_clock_drop(policy->resume_rate, DdrRateSdr104, DdrDropSuspend, 0, (ddr_eye_t){DdrTapCount, 0});
-#endif
         storage->csd.busspeed = 104;
         ddr_trace_stage(DdrReady, host->divisor);
     }
@@ -708,7 +633,6 @@ static bool recover_io(sdmmc_storage_t *storage, u32 sector, bool degrade, const
     u64 old = begin_budget(host, 1500000);
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
     ddr_trace_read_recovery(host, false);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     if (degrade) {
         policy->tune_failure = failed ? DdrDropRetryLimit : DdrDropDiagnostic;
         policy->tune_probes = 0;
@@ -718,9 +642,8 @@ static bool recover_io(sdmmc_storage_t *storage, u32 sector, bool degrade, const
         policy->tune_eye = policy->history[rate == DdrRateReduced].count ?
             policy->history[rate == DdrRateReduced].eyes[0] : (ddr_eye_t){DdrTapCount, 0};
     }
-#endif
     bool ok = (!degrade && train_link(storage, rate, DdrSweepRecovery, true, sector, failed_tap, failed)) ||
-        fallback(storage, rate, status);
+        fallback(storage, status);
     if (ok)
         ddr_trace_read_recovery(host, true);
     policy->blocks = policy->busy_us = 0;
@@ -730,19 +653,16 @@ static bool recover_io(sdmmc_storage_t *storage, u32 sector, bool degrade, const
     return ok;
 }
 
-bool sdmmc_ddr200_recover(sdmmc_storage_t *storage, u32 sector, bool degrade)
-{
-    return recover_io(storage, sector, degrade, NULL);
-}
-
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 bool sdmmc_ddr200_retry_io(sdmmc_storage_t *storage, u32 sector, u32 failed[4], bool exhausted)
 {
     exclude_tap(failed, tap_readback(storage->sdmmc));
     return recover_io(storage, sector, exhausted, failed);
 }
-#endif
 
+/* Like Hekate, the link is tuned once and retuned only after a data
+   error, so ordinary I/O needs no work here. The one exception is a link
+   that recovery left below full rate: after a quiet period, a read tries
+   to bring it back to 199.68 MHz. */
 bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing)
 {
     ddr_policy_t *policy = &storage->ddr;
@@ -751,68 +671,32 @@ bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing)
         return policy->ready;
 
     u64 now = get_tmr_us();
-    if (writing)
+    if (writing) {
         policy->last_write = now;
-    /* Narrow eyes have passed two read probes. A lower clock gives writes
-       more margin because a partially programmed CMD25 cannot be retried. */
-#if !defined(EMUMMC_FORCE_DDR200) && !defined(EMUMMC_DDR200_ONLY)
-    bool guard_write = writing;
-#else
-    bool guard_write = false;
-#endif
-    bool lower_for_write = guard_write && policy->rate == DdrRateFull && policy->narrow;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
-    lower_for_write &= !policy->narrow_pair;
-#endif
-    unsigned track_blocks = policy->narrow ? DdrNarrowTrackBlocks : DdrTrackBlocks;
-    unsigned track_time = policy->narrow ? DdrNarrowTrackBusyUs : DdrTrackBusyUs;
-    bool track = policy->rate == DdrRateFull &&
-        (policy->blocks >= track_blocks || policy->busy_us >= track_time);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
-    track |= policy->rate == DdrRateFull && ddr_sweep_stale(policy, now);
-#endif
-#ifdef EMUMMC_DDR200_HEKATE_TUNING
-    /* Like Hekate: tune once, retune only after a data error. */
-    track = false;
-#endif
-    bool upgrade = !writing && !policy->matrix_active && ddr_should_upgrade(policy, now);
-    if (!track && !upgrade && !lower_for_write)
+        return true;
+    }
+    if (!ddr_should_upgrade(policy, now))
         return true;
     u8 backup[512], status[64];
     char *dma = borrow_dma(1, backup);
     if (!dma)
-        return !lower_for_write;
+        return true;
 
     u64 old = begin_budget(host, 1500000);
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
-    if (track || lower_for_write) {
-#ifdef EMUMMC_DDR200_ADMA_PROBE
-        if (!train(storage, DdrRateFull, lower_for_write ? DdrSweepRecovery : DdrSweepTrack, true, sector, -1)) {
-            fallback(storage, DdrRateFull, status);
-        } else if (guard_write && policy->narrow && !policy->narrow_pair) {
-            policy->tune_failure = DdrDropWriteMargin;
-            fallback(storage, DdrRateFull, status);
-        }
-#else
-        if (lower_for_write || !train(storage, DdrRateFull, DdrSweepTrack, true, sector, -1) ||
-            (guard_write && policy->narrow))
-            fallback(storage, DdrRateFull, status);
-#endif
+    enum DdrRate was = policy->rate;
+    ++policy->upgrades;
+    policy->retry_at = get_tmr_us() + ddr_retry_delay(policy->upgrades);
+    ddr_trace_ladder(DdrRateFull, false, policy->unstable, policy->upgrades);
+    if (was != DdrRateSdr104 || enter_from_sdr104(storage, status)) {
+        if (!train(storage, DdrRateFull, DdrSweepUpgrade, false, sector, -1))
+            fallback(storage, status);
+        else
+            storage->csd.busspeed = 200;
     } else {
-        enum DdrRate was = policy->rate;
-        ++policy->upgrades;
-        policy->retry_at = get_tmr_us() + ddr_retry_delay(policy->upgrades);
-        ddr_trace_ladder(DdrRateFull, false, policy->unstable, policy->upgrades);
-        if (was != DdrRateSdr104 || enter_from_sdr104(storage, status)) {
-            if (!train(storage, DdrRateFull, DdrSweepUpgrade, false, sector, -1))
-                fallback(storage, DdrRateFull, status);
-            else
-                storage->csd.busspeed = 200;
-        } else {
-            policy->ready = policy->rate == DdrRateSdr104 && set_sdr104(storage, status);
-        }
-        ddr_trace_ladder(policy->rate, policy->ready, policy->unstable, policy->upgrades);
+        policy->ready = policy->rate == DdrRateSdr104 && set_sdr104(storage, status);
     }
+    ddr_trace_ladder(policy->rate, policy->ready, policy->unstable, policy->upgrades);
     policy->blocks = policy->busy_us = 0;
     restore_dma(dma, backup, sizeof(backup));
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_ENABLE);
@@ -827,432 +711,5 @@ void sdmmc_ddr200_count_io(sdmmc_storage_t *storage, u32 blocks, u64 elapsed)
     storage->ddr.last_io = get_tmr_us();
 }
 
-#if defined(EMUMMC_DDR200_MATRIX) && !defined(EMUMMC_DDR200_DLL_DIAG)
-enum MatrixPhase {
-    MatrixNoise, MatrixGated, MatrixFree, MatrixLoad, MatrixIdle, MatrixDrive, MatrixSpeed, MatrixSettle
-};
-enum {
-    MatrixSliceBlocks = 2 * 1024 * 1024 / 512,
-    MatrixSweepBlocks = 8 * 1024 * 1024 / 512,
-    MatrixLoadBlocks = 64 * 1024 * 1024 / 512,
-    MatrixSpeedBlocks = 256 * 1024 * 1024 / 512,
-    MatrixIdleUs = 30000000,
-    MatrixIdleTimeoutUs = 45000000,
-};
-enum {
-    MatrixNoDma = 1u << 0,
-    MatrixFullError = 1u << 1,
-    MatrixReducedError = 1u << 2,
-    MatrixShortIdle = 1u << 3,
-    MatrixDriveError = 1u << 4,
-    MatrixUnavailable = 1u << 5,
-    MatrixUnfinishedLoad = 1u << 6,
-    MatrixSettleUnavailable = 1u << 7,
-};
-
-static struct {
-    enum MatrixPhase phase;
-    enum DdrRate original_rate;
-    unsigned noise_count, drive;
-    u32 blocks, details;
-    u64 idle_begin;
-    bool reduced, started;
-} matrix;
-
-static bool matrix_sweep(sdmmc_storage_t *storage, u8 kind, bool gated)
-{
-    sdmmc_t *host = storage->sdmmc;
-    u32 raw[4] = {0}, passing[4] = {0}, samples;
-    bool powersave = host->powersave_enabled;
-    sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
-    host->ddr200_scan_gated = gated;
-    u64 started = get_tmr_us();
-    ddr_eye_t eye = scan_eye(storage, &storage->ddr.history[matrix.reduced],
-                              false, raw, passing, &samples);
-    host->ddr200_scan_gated = false;
-
-    u32 tap = tap_readback(host);
-    ddr_trace_policy_sweep(host, eye, tap, kind, storage->ddr.drive, started);
-    sdmmc_card_clock_powersave(host, powersave ? SDMMC_POWER_SAVE_ENABLE : SDMMC_POWER_SAVE_DISABLE);
-    return ddr_eye_width(eye) >= DdrRuntimeWidth && tap >= eye.left && tap <= eye.right;
-}
-
-static void matrix_settle(sdmmc_storage_t *storage, u64 switched_at)
-{
-    ddr_trace_policy_sweep(storage->sdmmc, (ddr_eye_t){DdrTapCount, 0},
-                           tap_readback(storage->sdmmc), DdrSweepSettleStart,
-                           storage->ddr.drive, switched_at);
-    static const u32 waits[] = {0, 10000, 100000};
-    for (unsigned trial = 0; trial < sizeof(waits) / sizeof(waits[0]); ++trial) {
-        u64 now = get_tmr_us();
-        if (now - switched_at < waits[trial])
-            usleep(waits[trial] - (now - switched_at));
-        matrix_sweep(storage, DdrSweepSettle0 + trial, false);
-    }
-}
-
-static bool matrix_probe_cmd6(sdmmc_storage_t *storage)
-{
-    ddr_policy_t *policy = &storage->ddr;
-    sdmmc_t *host = storage->sdmmc;
-    u8 backup[512], status[64];
-    char *dma = borrow_dma(1, backup);
-    if (!dma) {
-        matrix.details |= MatrixSettleUnavailable;
-        return policy->ready;
-    }
-
-    sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
-    if (sdmmc_storage_wait_ready(storage, get_tmr_us() + 50000)) {
-        if (set_sdr104(storage, status) && enter_from_sdr104(storage, status))
-            matrix_settle(storage, get_tmr_us());
-        else
-            matrix.details |= MatrixSettleUnavailable;
-
-        if (policy->rate == DdrRateFull)
-            train(storage, DdrRateFull, DdrSweepRecovery, true, 0, -1);
-        else
-            policy->ready = policy->rate == DdrRateSdr104 && set_sdr104(storage, status);
-        if (!policy->ready && policy->rate >= DdrRateReduced)
-            fallback(storage, policy->rate, status);
-    } else {
-        matrix.details |= MatrixSettleUnavailable;
-    }
-    restore_dma(dma, backup, sizeof(backup));
-    sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_ENABLE);
-    return policy->ready;
-}
-
-static bool matrix_set_rate(sdmmc_storage_t *storage)
-{
-    enum DdrRate want = matrix.reduced ? DdrRateReduced : DdrRateFull;
-    if (storage->ddr.rate == want && storage->ddr.ready)
-        return true;
-    if (storage->ddr.rate < DdrRateReduced)
-        return false;
-    sdmmc_card_clock_powersave(storage->sdmmc, SDMMC_POWER_SAVE_DISABLE);
-    bool ready = train(storage, want, matrix.phase == MatrixIdle ? DdrSweepIdle : DdrSweepRecovery,
-                       false, 0, -1);
-    sdmmc_card_clock_powersave(storage->sdmmc, SDMMC_POWER_SAVE_ENABLE);
-    ddr_trace_ladder(storage->ddr.rate, ready, storage->ddr.unstable, storage->ddr.upgrades);
-    return ready;
-}
-
-static u32 matrix_read_slice(sdmmc_storage_t *storage, u32 count, bool timed)
-{
-    char *dma = borrow_dma(DdrVerifyBlocks, verify_backup);
-    if (!dma || !storage->has_sector_access || storage->sec_cnt < matrix.blocks + count) {
-        if (dma)
-            restore_dma(dma, verify_backup, sizeof(verify_backup));
-        matrix.details |= MatrixNoDma;
-        return 0;
-    }
-    sdmmc_t *host = storage->sdmmc;
-    u64 previous = begin_budget(host, 400000);
-    u32 blocks = 0;
-    while (blocks < count && get_tmr_us() < host->deadline_us) {
-        u32 done = 0;
-        u64 start = get_tmr_us();
-        if (!sdmmc_storage_transfer(storage, &done, matrix.blocks + blocks, DdrVerifyBlocks, dma, 0) ||
-            done != DdrVerifyBlocks)
-            break;
-        if (timed)
-            ddr_trace_matrix_transfer(matrix.reduced, done, get_tmr_us() - start);
-        blocks += done;
-    }
-    host->deadline_us = previous;
-    restore_dma(dma, verify_backup, sizeof(verify_backup));
-    storage->ddr.last_io = get_tmr_us();
-    return blocks;
-}
-
-static bool matrix_drive_strength(sdmmc_storage_t *storage)
-{
-    ddr_policy_t *policy = &storage->ddr;
-    while (matrix.drive < 4 && !(policy->drive_support & (1u << matrix.drive)))
-        ++matrix.drive;
-    if (matrix.drive >= 4)
-        return false;
-    unsigned candidate = matrix.drive++;
-    unsigned original = policy->drive;
-    u8 backup[512], status[64];
-    char *dma = borrow_dma(1, backup);
-    if (!dma) {
-        matrix.details |= MatrixNoDma;
-        return false;
-    }
-    bool wrote = candidate == original;
-    if (!wrote)
-        wrote = sdmmc_sd_switch(storage, status, 0x80fff0ff | (candidate << 8)) &&
-            (status[15] & 15) == candidate;
-    if (wrote) {
-        policy->drive = candidate;
-        if (!matrix_sweep(storage, DdrSweepDrive, false))
-            matrix.details |= MatrixDriveError;
-    } else {
-        matrix.details |= MatrixDriveError;
-    }
-    /* A failed SET has an uncertain result, so still restore the original
-       strength and let the normal timing policy revalidate if needed. */
-    bool restore = candidate == original ||
-        (sdmmc_sd_switch(storage, status, 0x80fff0ff | (original << 8)) &&
-         (status[15] & 15) == original);
-    if (restore) {
-        policy->drive = original;
-    } else {
-        matrix.details |= MatrixDriveError;
-        policy->ready = false;
-    }
-    restore_dma(dma, backup, sizeof(backup));
-    return restore;
-}
-
-static bool finish_matrix(sdmmc_storage_t *storage, enum DdrMatrixStage state)
-{
-    ddr_policy_t *policy = &storage->ddr;
-    policy->matrix_active = false;
-    if (policy->rate == DdrRateReduced && matrix.original_rate == DdrRateFull &&
-        !policy->unstable && policy->ready) {
-        sdmmc_t *host = storage->sdmmc;
-        u64 old = begin_budget(host, 1500000);
-        sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
-        if (!train(storage, DdrRateFull, DdrSweepUpgrade, false, 0, -1)) {
-            u8 backup[512], status[64];
-            char *dma = borrow_dma(1, backup);
-            if (dma) {
-                fallback(storage, DdrRateFull, status);
-                restore_dma(dma, backup, sizeof(backup));
-            }
-        }
-        sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_ENABLE);
-        host->deadline_us = old;
-    }
-    ddr_trace_matrix(state, matrix.phase | (matrix.reduced ? 0x80 : 0), matrix.details);
-    return false;
-}
-
-static bool next_matrix_rate(sdmmc_storage_t *storage)
-{
-    if (matrix.phase == MatrixDrive || matrix.phase == MatrixSettle)
-        return finish_matrix(storage, DdrMatrixComplete);
-    if (matrix.reduced) {
-        matrix.reduced = false;
-        matrix.phase = MatrixDrive;
-        return true;
-    }
-    matrix.reduced = true;
-    matrix.phase = MatrixNoise;
-    matrix.noise_count = matrix.blocks = 0;
-    return true;
-}
-
-static bool matrix_failed_io(sdmmc_storage_t *storage)
-{
-    matrix.details |= matrix.reduced ? MatrixReducedError : MatrixFullError;
-    if (storage->ddr.ready)
-        sdmmc_ddr200_recover(storage, matrix.blocks, true);
-    return storage->ddr.ready;
-}
-
-bool sdmmc_ddr200_matrix_step(sdmmc_storage_t *storage)
-{
-    sdmmc_t *host = storage->sdmmc;
-    if (!matrix.started) {
-        matrix.started = true;
-        matrix.original_rate = storage->ddr.rate;
-        storage->ddr.matrix_active = true;
-    }
-    ddr_trace_matrix(DdrMatrixRunning, matrix.phase | (matrix.reduced ? 0x80 : 0), matrix.details);
-
-    if (matrix.phase == MatrixIdle) {
-        u64 now = get_tmr_us();
-        u64 last_activity = MAX(matrix.idle_begin, storage->ddr.last_io);
-        if (now - last_activity < MatrixIdleUs) {
-            if (now - matrix.idle_begin < MatrixIdleTimeoutUs)
-                return true;
-            matrix.details |= MatrixShortIdle;
-        }
-    }
-
-    u64 old = begin_budget(host, 250000);
-    if (!matrix_set_rate(storage)) {
-        matrix.details |= MatrixUnavailable;
-        if (storage->ddr.rate >= DdrRateReduced) {
-            storage->ddr.ready = true;
-            sdmmc_ddr200_recover(storage, 0, true);
-        }
-        host->deadline_us = old;
-        return storage->ddr.ready ? next_matrix_rate(storage) : finish_matrix(storage, DdrMatrixInterrupted);
-    }
-
-    bool more = true;
-    switch (matrix.phase) {
-        case MatrixNoise:
-            matrix_sweep(storage, DdrSweepNoise, false);
-            if (++matrix.noise_count == 5)
-                matrix.phase = MatrixGated;
-            break;
-        case MatrixGated:
-            matrix_sweep(storage, DdrSweepGated, true);
-            matrix.phase = MatrixFree;
-            break;
-        case MatrixFree:
-            matrix_sweep(storage, DdrSweepFree, false);
-            matrix.phase = MatrixLoad;
-            break;
-        case MatrixLoad:
-        case MatrixSpeed: {
-            bool timed = matrix.phase == MatrixSpeed;
-            u32 target = timed ? MatrixSpeedBlocks : MatrixLoadBlocks;
-            u32 count = MIN(MatrixSliceBlocks, target - matrix.blocks);
-            u32 blocks = matrix_read_slice(storage, count, timed);
-            matrix.blocks += blocks;
-            if (!timed && storage->ddr.ready &&
-                (blocks != count || matrix.blocks % MatrixSweepBlocks == 0))
-                matrix_sweep(storage, DdrSweepLoad, false);
-            if (blocks != count) {
-                if (!timed)
-                    matrix.details |= MatrixUnfinishedLoad;
-                if (!matrix_failed_io(storage))
-                    more = finish_matrix(storage, DdrMatrixInterrupted);
-            }
-            if (!more)
-                break;
-            if (blocks != count || matrix.blocks == target) {
-                if (timed)
-                    more = next_matrix_rate(storage);
-                else {
-                    matrix.phase = MatrixIdle;
-                    matrix.idle_begin = get_tmr_us();
-                }
-                matrix.blocks = 0;
-            }
-            break;
-        }
-        case MatrixIdle:
-            matrix_sweep(storage, DdrSweepIdle, false);
-            matrix.phase = MatrixSpeed;
-            break;
-        case MatrixDrive:
-            if (!matrix_drive_strength(storage))
-                matrix.phase = MatrixSettle;
-            if (!storage->ddr.ready) {
-                storage->ddr.ready = true;
-                if (!sdmmc_ddr200_recover(storage, 0, true))
-                    more = finish_matrix(storage, DdrMatrixInterrupted);
-            }
-            break;
-        case MatrixSettle:
-            more = finish_matrix(storage, matrix_probe_cmd6(storage) ? DdrMatrixComplete : DdrMatrixInterrupted);
-            break;
-    }
-    host->deadline_us = old;
-    if (more)
-        ddr_trace_matrix(DdrMatrixRunning, matrix.phase | (matrix.reduced ? 0x80 : 0), matrix.details);
-    return more;
-}
-
-void sdmmc_ddr200_matrix_skip(sdmmc_storage_t *storage)
-{
-    storage->ddr.matrix_active = false;
-    ddr_trace_matrix(DdrMatrixSkipped, matrix.phase | (matrix.reduced ? 0x80 : 0), matrix.details);
-}
-#endif
 
 
-#ifdef EMUMMC_DDR200_DLL_DIAG
-/* The baseline runs first. Calibration may update internal delay state;
-   the writable control registers are restored by the calibration helper. */
-static struct {
-    unsigned samples, blocks;
-    bool started, dll;
-} dll_matrix;
-
-void sdmmc_ddr200_matrix_restart(void)
-{
-    memset(&dll_matrix, 0, sizeof(dll_matrix));
-}
-
-static bool dll_matrix_finish(sdmmc_storage_t *storage, unsigned status)
-{
-    storage->ddr.matrix_active = false;
-    ddr_trace_dll_result(status);
-    return false;
-}
-
-static void dll_matrix_sweep(sdmmc_storage_t *storage, u8 kind)
-{
-    sdmmc_t *host = storage->sdmmc;
-    u32 raw[4] = {0}, passing[4] = {0}, samples;
-    bool saved = host->powersave_enabled;
-    u32 tune0 = host->regs->ventunctl0, tune1 = host->regs->ventunctl1;
-    u32 clock = host->regs->venclkctl;
-    sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
-    u64 started = get_tmr_us();
-    u64 previous = begin_budget(host, 10000);
-    ddr_eye_t eye = scan_eye(storage, &storage->ddr.history[0], true, raw, passing, &samples);
-    host->deadline_us = previous;
-    host->regs->ventunctl0 = tune0;
-    host->regs->ventunctl1 = tune1;
-    host->regs->venclkctl = clock;
-    (void)host->regs->venclkctl;
-    sdmmc_card_clock_powersave(host, saved);
-    ddr_trace_policy_sweep(host, eye, tap_readback(host), kind, storage->ddr.drive, started);
-}
-
-bool sdmmc_ddr200_matrix_step(sdmmc_storage_t *storage)
-{
-    enum { LoadBlocks = 64 * 1024 * 1024 / 512, SweepBlocks = 8 * 1024 * 1024 / 512 };
-    sdmmc_t *host = storage->sdmmc;
-    if (storage->ddr.rate != DdrRateFull || !storage->ddr.ready ||
-        (host->regs->hostctl2 & 7) != UHS_DDR50_BUS_SPEED ||
-        !storage->has_sector_access || storage->sec_cnt < LoadBlocks)
-        return dll_matrix_finish(storage, 6);
-    if (!dll_matrix.started) {
-        dll_matrix.started = true;
-        storage->ddr.matrix_active = true;
-        ddr_trace_dll_result(1);
-    }
-    if (dll_matrix.samples < 5) {
-        dll_matrix_sweep(storage, dll_matrix.dll ? 34 : 32);
-        ++dll_matrix.samples;
-        return true;
-    }
-    char *dma = borrow_dma(DdrVerifyBlocks, verify_backup);
-    if (!dma)
-        return dll_matrix_finish(storage, 6);
-    bool ok = true;
-    for (unsigned i = 0; i < 8; ++i) {
-        u32 done = 0;
-        u64 previous = begin_budget(host, 10000);
-        ok = sdmmc_storage_transfer(storage, &done, dll_matrix.blocks, DdrVerifyBlocks, dma, false) &&
-            done == DdrVerifyBlocks;
-        host->deadline_us = previous;
-        if (!ok) break;
-        dll_matrix.blocks += done;
-    }
-    restore_dma(dma, verify_backup, sizeof(verify_backup));
-    if (!ok)
-        return dll_matrix_finish(storage, 6);
-    if (dll_matrix.blocks % SweepBlocks == 0)
-        dll_matrix_sweep(storage, dll_matrix.dll ? 35 : 33);
-    if (dll_matrix.blocks != LoadBlocks)
-        return true;
-    if (dll_matrix.dll)
-        return dll_matrix_finish(storage, 5);
-
-    int calibrated = sdmmc_ddr200_dll_probe(host);
-    ddr_trace_dll_sweep(host, (ddr_eye_t){DdrTapCount, 0}, 36);
-    if (calibrated <= 0)
-        return dll_matrix_finish(storage, calibrated ? 4 : 3);
-    dll_matrix.dll = true;
-    dll_matrix.samples = dll_matrix.blocks = 0;
-    ddr_trace_dll_result(2);
-    return true;
-}
-
-void sdmmc_ddr200_matrix_skip(sdmmc_storage_t *storage)
-{
-    dll_matrix_finish(storage, 7);
-}
-#endif

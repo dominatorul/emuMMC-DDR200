@@ -6,11 +6,10 @@
 #define armGetTls() ((void *)0)
 #include "../source/emuMMC/emummc.c"
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result)
 { (void)step; (void)detail; (void)result; }
 void ddr_trace_wake_host(const sdmmc_t *host) { (void)host; }
-#endif
+void sdmmc_read_ahead_quiesce(void) {}
 
 static bool powered;
 static t210_sdmmc_t registers;

@@ -12,21 +12,9 @@
 
 enum {
     HistoryCount = 48,
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     WakeCount = 22,
-#else
-    WakeCount = 0,
-#endif
-#if defined(EMUMMC_DDR200_MATRIX) && !defined(EMUMMC_DDR200_DLL_DIAG)
-    MatrixCount = 40,
-#else
     MatrixCount = 0,
-#endif
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     DmaCount = DdrDmaSamples,
-#else
-    DmaCount = 0,
-#endif
     RuntimeCount = HistoryCount - MatrixCount - DmaCount - WakeCount
 };
 typedef struct {
@@ -35,10 +23,8 @@ typedef struct {
 } sweep_event_t;
 
 static sweep_event_t history[HistoryCount];
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 static _Atomic u32 wake_events;
 static _Atomic u32 first_wake_failure;
-#ifdef EMUMMC_DDR200_STREAM
 /* Stream builds use the wake history slots for the last 44 SD reads. */
 static _Atomic u32 stream_requests;
 void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us)
@@ -64,14 +50,11 @@ void ddr_trace_stream(enum DdrStreamStat stat, u64 value)
     else
         slot->timing += value;
 }
-#endif
 
 void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result)
 {
-#ifdef EMUMMC_DDR200_STREAM
     (void)step; (void)detail; (void)result;
     return;
-#endif
     if (step == WakeSuspend)
         first_wake_failure = 0;
     if (step == WakeFirstFailure && first_wake_failure)
@@ -94,32 +77,6 @@ void ddr_trace_wake_host(const sdmmc_t *host)
         PINMUX_AUX(PINMUX_AUX_DMIC3_CLK));
     ddr_trace_wake(WakePll, CLOCK(CLK_RST_CONTROLLER_PLLC4_BASE), CLOCK(CLK_RST_CONTROLLER_PLLC4_MISC));
 }
-#endif
-#ifdef EMUMMC_DDR200_DLL_DIAG
-enum { DllRows = 26, OtherRows = 6 };
-static _Atomic u32 dll_rows, other_rows, dll_state;
-static _Atomic u32 dll_history[DllRows + OtherRows][6];
-void ddr_trace_dll_result(unsigned status)
-{
-    if (status == 1)
-        dll_rows = 0;
-    dll_state = status;
-}
-void ddr_trace_dll_sweep(const sdmmc_t *host, ddr_eye_t eye, u8 kind)
-{
-    bool experiment = kind >= 32 && kind <= 35;
-    unsigned row = experiment ? dll_rows % DllRows : DllRows + other_rows % OtherRows;
-    dll_history[row][0] = host->regs->venclkctl;
-    dll_history[row][1] = host->regs->vencapover;
-    dll_history[row][2] = host->regs->veniotrimctl;
-    dll_history[row][3] = host->regs->vendllcalcfg;
-    dll_history[row][4] = host->regs->vendllcalcfgsts;
-    dll_history[row][5] = eye.left | ((u32)eye.right << 8) | ((u32)kind << 16) |
-        ((u32)(host->regs->hostctl2 & 7) << 24);
-    if (experiment) ++dll_rows;
-    else ++other_rows;
-}
-#endif
 static u64 trace_started;
 static _Atomic u32 runtime_events, matrix_events;
 static _Atomic u32 reads, writes, reasserts, io_errors, ready_khz;
@@ -131,35 +88,21 @@ static _Atomic u32 function_status;
 static _Atomic u64 checkpoint, functions, ladder, bytes_since_reassert;
 static _Atomic u64 first_failure[2], last_failure[2];
 static _Atomic u64 sd_stats[2][2], fs_stats[2][2], matrix_stats[2][2];
-#if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
 static _Atomic u64 large_read_blocks, large_read_us, large_read_dma_us, large_read_copied;
 static _Atomic u32 large_read_commands, large_read_restarts, largest_read, write_errors;
-#endif
-#ifdef EMUMMC_DDR200_READ_AHEAD
 static _Atomic u32 largest_fs_read, read_ahead_blocks, map_attempts, map_result;
 static _Atomic u32 read_ahead_fills[2];
-#endif
 static _Atomic u64 matrix_status;
-#if defined(EMUMMC_DDR200_ADMA_PROBE) && !defined(EMUMMC_DDR200_READ_AHEAD) && !defined(EMUMMC_DDR200_MATRIX)
-static _Atomic u32 pad_recalibration;
-#endif
 static _Atomic u64 bus_registers, clock_registers;
 static _Atomic u64 native_before, native_after;
 static _Atomic u32 sampled_rate;
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 void ddr_trace_pad_recalibration(ddr_eye_t before, ddr_eye_t after, bool used_fallback)
 {
-#if !defined(EMUMMC_DDR200_READ_AHEAD) && !defined(EMUMMC_DDR200_MATRIX)
-    pad_recalibration = before.left | 0x80u | ((u32)before.right << 8) |
-        ((u32)used_fallback << 15) | ((u32)after.left << 16) | ((u32)after.right << 24);
-#else
     (void)before;
     (void)after;
     (void)used_fallback;
-#endif
 }
-#endif
 
 void ddr_trace_stage(enum DdrStage stage, u32 detail)
 {
@@ -204,9 +147,6 @@ static void record_event(u8 kind, u32 khz, ddr_eye_t eye, unsigned tap, u8 drive
 void ddr_trace_policy_sweep(const sdmmc_t *host, ddr_eye_t eye, unsigned tap, u8 kind, u8 drive, u64 started)
 {
     record_event(kind, host->divisor, eye, tap, drive, started);
-#ifdef EMUMMC_DDR200_DLL_DIAG
-    ddr_trace_dll_sweep(host, eye, kind);
-#endif
     bus_registers = ((u64)host->divisor << 32) | ((u32)host->regs->hostctl2 << 16) | host->regs->clkcon;
     clock_registers = ((u64)CLOCK(CLK_RST_CONTROLLER_CLK_SOURCE_SDMMC1) << 32) | host->regs->venclkctl;
 }
@@ -256,34 +196,6 @@ void ddr_trace_card(const u8 *status, bool selected)
         function_status = ((u32)status[16] << 8) | status[15];
 }
 
-#ifdef EMUMMC_DDR200_COUNTED_WRITES
-static _Atomic u32 write_cmds, small_write_cmds, counted_writes, counted_write_flags;
-static _Atomic u32 skipped_unsupported, skipped_other;
-
-/* A write that skipped CMD23 counts as unsupported if the card or host
-   lacked it at that moment, as disabled if an earlier CMD23 write failed,
-   and as other (wake commands) otherwise. The flags kept are from the
-   last unsupported write if there was one, marked with bit 9. */
-void ddr_trace_write_cmd(u32 blocks, u32 flags, bool counted, bool disabled)
-{
-    bool unsupported = (flags & 0xc0) != 0xc0 || (flags & 0x3f) < 2;
-    if (!counted && blocks && unsupported) {
-        ++skipped_unsupported;
-        counted_write_flags = flags | ((u32)disabled << 8) | 0x200;
-    } else if (!(counted_write_flags & 0x200)) {
-        counted_write_flags = flags | ((u32)disabled << 8);
-    }
-    if (!blocks)
-        return;
-    ++write_cmds;
-    if (blocks <= 128)
-        ++small_write_cmds;
-    if (counted)
-        ++counted_writes;
-    else if (!unsupported && !disabled)
-        ++skipped_other;
-}
-#endif
 
 void ddr_trace_io(bool write)
 {
@@ -291,27 +203,6 @@ void ddr_trace_io(bool write)
         ++writes;
     else
         ++reads;
-}
-
-#ifdef EMUMMC_DDR200_ADMA_PROBE
-void ddr_trace_dma_begin(void)
-{
-    sweep_event_t *base = &history[HistoryCount - DmaCount];
-    base[DdrDmaBaseline].settings = 0;
-    base[DdrDmaAlternate].settings = 0;
-}
-
-void ddr_trace_dma_sample(enum DdrDmaSample sample, const sdmmc_t *host, ddr_eye_t eye,
-    u64 elapsed, u32 blocks, u32 resumes, enum DdrDmaResult result)
-{
-    const sdmmc_dma_progress_t *progress = &host->dma_progress;
-    sweep_event_t *slot = &history[HistoryCount - DmaCount + sample];
-    unsigned tap = (host->regs->venclkctl >> 16) & 0xff;
-    slot->timing = MIN(elapsed, 0xffffffffull) | ((u64)MIN(blocks, 0xffffu) << 32) |
-        ((u64)progress->remaining << 48);
-    slot->settings = progress->mode | ((u64)result << 8) | ((u64)progress->sampled << 15) |
-        ((u64)MIN(resumes, 0xffffu) << 16) | ((u64)tap << 32) |
-        ((u64)eye.left << 40) | ((u64)eye.right << 48) | ((u64)progress->adma_error << 56);
 }
 
 void ddr_trace_sdma_restart(bool handoff)
@@ -336,23 +227,6 @@ void ddr_trace_descriptor_mapping(bool unmap, u32 das, Result result)
         slot->timing = sample;
 }
 
-void ddr_trace_batch_refused(enum DdrBatchRefusal reason)
-{
-    sweep_event_t *slot = &history[HistoryCount - DmaCount + DdrDmaRefusals + reason / 2];
-    if (reason & 1)
-        ++slot->settings;
-    else
-        ++slot->timing;
-}
-
-void ddr_trace_batch_seq(u32 blocks, bool served)
-{
-    sweep_event_t *slot = &history[HistoryCount - DmaCount + DdrDmaSequential];
-    slot->timing += blocks;
-    if (served)
-        slot->settings += blocks;
-}
-
 void ddr_trace_clock_drop(enum DdrRate from, enum DdrRate to, enum DdrDropReason reason,
     u8 probes, ddr_eye_t eye)
 {
@@ -363,12 +237,10 @@ void ddr_trace_clock_drop(enum DdrRate from, enum DdrRate to, enum DdrDropReason
         ((u64)eye.left << 32) | ((u64)eye.right << 40);
     record_event(DdrSweepClockDrop, 0, eye, probes, (from << 6) | (to << 4) | reason, now);
 }
-#endif
 
 void ddr_trace_io_error(const sdmmc_t *host, u32 cmd, u32 blocks)
 {
     u32 tap = (host->regs->venclkctl >> 16) & 0xff;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     const sdmmc_dma_progress_t *dma = &host->dma_progress;
     unsigned progress = host->dma_resumes;
     if (dma->mode == SdmmcDmaAdma2 && dma->sampled && dma->remaining <= dma->blocks) {
@@ -381,11 +253,8 @@ void ddr_trace_io_error(const sdmmc_t *host, u32 cmd, u32 blocks)
     history[slot_id].settings = dma->address_low | ((u64)MIN(progress, 0x1ffu) << 19) |
         ((u64)tap << 28) | ((u64)dma->mode << 36) | ((u64)dma->adma_error << 38) |
         ((u64)cmd << 46) | ((u64)dma->sampled << 54) | ((u64)dma->descriptors << 55);
-#endif
-#if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
     if (cmd == MMC_WRITE_MULTIPLE_BLOCK)
         ++write_errors;
-#endif
     last_failure[0] = ((u64)host->divisor << 32) | host->command_irq;
     last_failure[1] = ((u64)host->command_auto_stop_error << 48) |
         ((u64)tap << 40) | ((u64)host->command_failure << 32) | (cmd << 16) | MIN(blocks, 0xffffu);
@@ -413,14 +282,11 @@ void ddr_trace_sd_perf(const sdmmc_t *host, bool write, bool succeeded, bool cop
     if (!succeeded)
         return;
     u64 total = atomic_fetch_add_explicit(&sd_stats[write][0], blocks, memory_order_relaxed);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     if (host->dma_progress.mode == SdmmcDmaAdma2) {
         sweep_event_t *slot = &history[HistoryCount - DmaCount + (write ? DdrDmaWriteTotals : DdrDmaTotals)];
         slot->timing += elapsed;
         slot->settings += blocks;
     }
-#endif
-#if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
     if (!write && host->divisor == 199680 && (host->regs->hostctl2 & 7) == UHS_DDR50_BUS_SPEED &&
         blocks >= DdrVerifyBlocks) {
         large_read_blocks += blocks;
@@ -433,17 +299,14 @@ void ddr_trace_sd_perf(const sdmmc_t *host, bool write, bool succeeded, bool cop
         if (copied)
             large_read_copied += blocks;
     }
-#endif
     atomic_fetch_add_explicit(&bytes_since_reassert, (u64)blocks * 512, memory_order_relaxed);
     if (!previous_time || (total >> 12) != ((total + blocks) >> 12) || sampled_rate != host->divisor) {
         sampled_rate = host->divisor;
         bus_registers = ((u64)host->divisor << 32) | ((u32)host->regs->hostctl2 << 16) | host->regs->clkcon;
         clock_registers = ((u64)CLOCK(CLK_RST_CONTROLLER_CLK_SOURCE_SDMMC1) << 32) | host->regs->venclkctl;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
         sweep_event_t *slot = &history[HistoryCount - DmaCount + DdrDmaHost];
         slot->timing = host->regs->capareg;
         slot->settings = (1ull << 32) | ((u32)host->regs->hostctl2 << 16) | host->regs->hcver;
-#endif
     }
 }
 
@@ -451,17 +314,14 @@ void ddr_trace_fs_perf(bool write, u32 blocks, u64 elapsed)
 {
     atomic_fetch_add_explicit(&fs_stats[write][0], blocks, memory_order_relaxed);
     atomic_fetch_add_explicit(&fs_stats[write][1], elapsed, memory_order_relaxed);
-#ifdef EMUMMC_DDR200_READ_AHEAD
     u32 previous = atomic_load_explicit(&largest_fs_read, memory_order_relaxed);
     while (!write && blocks > previous &&
         !atomic_compare_exchange_weak_explicit(&largest_fs_read, &previous, blocks,
             memory_order_relaxed, memory_order_relaxed)) {
     }
-#endif
 }
 
 
-#ifdef EMUMMC_DDR200_READ_AHEAD
 void ddr_trace_read_ahead_map(Result result)
 {
     map_result = result;
@@ -477,7 +337,6 @@ void ddr_trace_read_ahead_fill(bool succeeded)
 {
     ++read_ahead_fills[succeeded];
 }
-#endif
 
 void ddr_trace_reassert(void)
 {
@@ -490,7 +349,6 @@ void ddr_trace_wait_native(void) { ++waiting_native; }
 
 void ddr_trace_power(enum DdrPowerEvent event, bool ok)
 {
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     _Static_assert(DdrPowerWaiting < 8, "power count layout");
     sweep_event_t *slot = &history[HistoryCount - DmaCount + DdrDmaPower];
     unsigned shift = event * 8;
@@ -500,45 +358,17 @@ void ddr_trace_power(enum DdrPowerEvent event, bool ok)
     count = slot->settings;
     if (ok && ((count >> shift) & 0xff) != 0xff)
         slot->settings = count + (1ull << shift);
-#endif
     record_event(DdrSweepPower, ready_khz, (ddr_eye_t){event, ok}, 255, 0, get_tmr_us());
-}
-
-void ddr_trace_matrix(enum DdrMatrixStage state, unsigned phase, u32 detail)
-{
-    matrix_status = ((u64)detail << 32) | ((u64)phase << 8) | state;
-}
-
-void ddr_trace_matrix_transfer(bool reduced, u32 blocks, u64 elapsed)
-{
-    matrix_stats[reduced][0] += blocks;
-    matrix_stats[reduced][1] += elapsed;
 }
 
 void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
 {
     ctx->report_identifier = get_tmr_us();
-#if defined(EMUMMC_DDR200_DLL_DIAG)
-    ctx->gprs[0] = ctx->error_desc == 0xdd200066u ? 0x444452323030001aull : 0x444452323030001bull;
-#elif defined(EMUMMC_DDR200_STREAM)
-    ctx->gprs[0] = 0x444452323030001eull;
-#elif defined(EMUMMC_DDR200_ADMA_PROBE)
-    ctx->gprs[0] = 0x444452323030001aull;
-#elif defined(EMUMMC_DDR200_READ_AHEAD)
-    ctx->gprs[0] = 0x4444523230300014ull;
-#elif defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
-    ctx->gprs[0] = 0x4444523230300012ull;
-#else
-    ctx->gprs[0] = 0x444452323030000full;
-#endif
+    ctx->gprs[0] = 0x444452323030001full;
     ctx->gprs[1] = checkpoint;
     ctx->gprs[2] = ((u64)reads << 32) | writes;
     ctx->gprs[3] = ((u64)reasserts << 32) | runtime_events;
     ctx->gprs[4] = ((u64)matrix_events << 32) | MatrixCount;
-#if defined(EMUMMC_DDR200_ADMA_PROBE) && !defined(EMUMMC_DDR200_READ_AHEAD) && !defined(EMUMMC_DDR200_MATRIX)
-    /* In ADMA2 reports without a matrix or read-ahead, the upper half is spare. */
-    ctx->gprs[4] |= (u64)pad_recalibration << 32;
-#endif
     ctx->gprs[5] = functions;
     ctx->gprs[6] = ((u64)io_errors << 32) | ready_khz;
     ctx->gprs[7] = last_failure[1];
@@ -555,34 +385,21 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
         ctx->gprs[19 + i * 2] = fs_stats[i][1];
         ctx->gprs[22 + i] = ((u64)MIN(matrix_stats[i][1], 0xffffffffull) << 32) | matrix_stats[i][0];
     }
-#if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
     ctx->gprs[22] = (MIN(large_read_us, 0xffffffffull) << 32) | MIN(large_read_blocks, 0xffffffffull);
     ctx->gprs[23] = (MIN(large_read_dma_us, 0xffffffffull) << 32) | MIN(large_read_copied, 0xffffffffull);
-#endif
     ddr_watchdog_report(&ctx->gprs[24]);
     ctx->gprs[28] = bus_registers;
     ctx->gprs[29] = clock_registers;
     ctx->gprs[30] = ladder | ((u64)function_status << 32);
     ctx->gprs[31] = matrix_status;
-#if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
     ctx->gprs[2] = ((u64)large_read_commands << 32) | large_read_restarts;
     ctx->gprs[30] |= (u64)MIN(write_errors, 0xffffu) << 48;
     ctx->gprs[31] = largest_read;
-#endif
-#ifdef EMUMMC_DDR200_READ_AHEAD
     ctx->gprs[4] = ((u64)MIN(read_ahead_fills[0], 0xffffu) << 48) |
                   ((u64)MIN(read_ahead_fills[1], 0xffffu) << 32);
     ctx->gprs[31] |= (u64)largest_fs_read << 32;
     ctx->pstate = map_attempts;
     ctx->far = ((u64)map_result << 32) | read_ahead_blocks;
-#endif
-#ifdef EMUMMC_DDR200_COUNTED_WRITES
-    /* pc and module_base are otherwise unused in these reports. */
-    ctx->pc = ((u64)write_cmds << 32) | counted_writes;
-    ctx->module_base = ((u64)MIN(small_write_cmds, 0xffffu) << 48) |
-        ((u64)MIN(skipped_unsupported, 0xffffu) << 32) |
-        ((u64)MIN(skipped_other, 0xffffu) << 16) | (counted_write_flags & 0xffff);
-#endif
     ctx->afsr0 = native_before >> 16;
     ctx->afsr1 = native_after >> 16;
     ctx->esr = (MIN(recovery_attempts, 0xffffu) << 16) | MIN(recovery_passed, 0xffffu);
@@ -592,30 +409,9 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
         data[i][0] = history[i].timing;
         data[i][1] = history[i].settings;
     }
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     data[HistoryCount - DmaCount + DdrDmaStats][1] = io_errors;
-#endif
-#ifdef EMUMMC_DDR200_ADMA_PROBE
-#ifdef EMUMMC_DDR200_STREAM
     ctx->gprs[3] |= (u64)MIN(stream_requests, 0xffffu) << 48;
-#else
-    ctx->gprs[3] |= (u64)MIN(wake_events, 0xffffu) << 48;
-#endif
     ctx->gprs[13] |= (u64)MIN(first_wake_failure, 0xffffu) << 48;
-#endif
-#ifdef EMUMMC_DDR200_DLL_DIAG
-    if (ctx->error_desc != 0xdd200066u) {
-        ctx->gprs[4] = ((u64)other_rows << 32) | dll_rows;
-        ctx->gprs[31] = dll_state;
-        u32 rows[DllRows + OtherRows][6];
-        for (unsigned i = 0; i < DllRows + OtherRows; ++i)
-            for (unsigned j = 0; j < 6; ++j)
-                rows[i][j] = dll_history[i][j];
-        memcpy(data, rows, sizeof(rows));
-        ctx->stack_trace_size = 0;
-        ctx->stack_dump_size = 0;
-    }
-#endif
     _Static_assert(sizeof(data) == sizeof(ctx->stack_trace) + sizeof(ctx->stack_dump) + sizeof(ctx->tls),
         "sweep trace capacity");
     memcpy(ctx->stack_trace, data, sizeof(ctx->stack_trace));

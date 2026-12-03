@@ -11,12 +11,7 @@ enum {
     DdrTapMargin = 3,
     DdrNarrowMargin = 2,
     DdrVerifyBlocks = 512,
-    DdrTrackBlocks = 128 * 1024,
-    DdrTrackBusyUs = 500000,
-    DdrNarrowTrackBlocks = 64 * 1024,
-    DdrNarrowTrackBusyUs = 250000,
     DdrNarrowVerifyUs = 2000000,
-    DdrSweepFreshUs = 2000000,
     DdrCoolIdleUs = 5000000,
     DdrCoolBlocks = 256 * 1024,
     DdrMaxUpgrades = 6,
@@ -37,8 +32,6 @@ typedef struct {
     bool ready;
     bool narrow;
     bool unstable;
-    bool matrix_active;
-    bool counted_writes_failed;
     u8 upgrades;
     u8 drive;
     u16 drive_support;
@@ -51,18 +44,10 @@ typedef struct {
     u64 last_write;
     u64 retry_at;
     u64 narrow_verified_at;
-    u64 last_sweep_us;
-#ifdef EMUMMC_DDR200_ADMA_PROBE
     bool narrow_pair, narrow_recalibrated;
     u8 tune_failure, tune_probes;
     ddr_eye_t tune_eye;
-#endif
 } ddr_policy_t;
-
-static inline bool ddr_sweep_stale(const ddr_policy_t *policy, u64 now)
-{
-    return !policy->last_sweep_us || now - policy->last_sweep_us >= DdrSweepFreshUs;
-}
 
 static inline unsigned ddr_eye_width(ddr_eye_t eye)
 {
@@ -181,11 +166,6 @@ static inline int ddr_pick_tap(const ddr_history_t *history, const u32 tried[4],
     /* The intersection can contain only the failed tap. A fresh candidate
        still needs the same edge margin and the caller's data verification. */
     return ddr_pick_tap_in_range(newest.left + guard, newest.right - guard, tried, prefer_left);
-}
-
-static inline enum DdrRate ddr_failure_next(enum DdrRate rate)
-{
-    return rate >= DdrRateReduced ? DdrRateSdr104 : DdrRateUnknown;
 }
 
 static inline u64 ddr_retry_delay(unsigned failures)

@@ -27,14 +27,6 @@ static op_slot_t slots[SlotCount];
 static _Alignas(16) u8 watchdog_stack[0x4000];
 static _Atomic(volatile const u32 *) button_input;
 
-#ifdef EMUMMC_DDR200_MATRIX
-static atomic_bool matrix_cancelled;
-
-bool ddr_watchdog_matrix_cancelled(void)
-{
-    return atomic_load_explicit(&matrix_cancelled, memory_order_relaxed);
-}
-#endif
 
 static u32 find_slot(uintptr_t thread)
 {
@@ -125,9 +117,6 @@ static void watchdog_entry(void *unused)
 {
     (void)unused;
     u64 last_poll = get_tmr_us(), pressed_at = 0;
-#ifdef EMUMMC_DDR200_MATRIX
-    u64 down_at = 0;
-#endif
     bool released = false, snapshot_pending = false;
     const volatile u32 *input = atomic_load_explicit(&button_input, memory_order_acquire);
     for (;;) {
@@ -137,29 +126,12 @@ static void watchdog_entry(void *unused)
             ignore_suspend_gap(last_poll, now);
             pressed_at = 0;
             snapshot_pending = false;
-#ifdef EMUMMC_DDR200_MATRIX
-            down_at = 0;
-#endif
         }
         last_poll = now;
 
-#ifdef EMUMMC_FORCE_DDR200
-        if (oldest_operation(now).age >= OP_TIMEOUT_US)
-            fatal_abort(Fatal_DdrStalled);
-#endif
 
         /* Volume buttons X6/X7 are active low. Arm after both are released. */
         u32 volume = *input & VOLUME_PINS;
-#ifdef EMUMMC_DDR200_MATRIX
-        if (volume == VOLUME_UP_PIN && released) {
-            if (!down_at)
-                down_at = now;
-            if (now - down_at >= BUTTON_HOLD_US)
-                atomic_store_explicit(&matrix_cancelled, true, memory_order_relaxed);
-        } else {
-            down_at = 0;
-        }
-#endif
         if (volume == VOLUME_PINS) {
             if (snapshot_pending)
                 fatal_abort(Fatal_DdrSnapshot);
@@ -185,12 +157,7 @@ void ddr_watchdog_start(volatile const u32 *buttons)
         result = svcStartThread(thread);
         svcCloseHandle(thread);
     }
-#ifdef EMUMMC_FORCE_DDR200
-    if (result)
-        fatal_abort(Fatal_DdrWatchdog);
-#else
     (void)result;
-#endif
 }
 
 void ddr_watchdog_report(u64 *out)

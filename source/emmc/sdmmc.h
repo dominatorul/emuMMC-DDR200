@@ -114,14 +114,9 @@ extern bool sdmmc_memcpy_buf;
 int sdmmc_storage_end(sdmmc_storage_t *storage);
 int sdmmc_storage_read(sdmmc_storage_t *storage, u32 sector, u32 num_sectors, void *buf);
 int sdmmc_storage_write(sdmmc_storage_t *storage, u32 sector, u32 num_sectors, void *buf);
-#ifdef EMUMMC_DDR200_READ_AHEAD
-bool sdmmc_read_ahead(sdmmc_storage_t *storage, Handle das, u32 sector, u32 blocks, void *out);
 u64 sdmmc_read_ahead_dma(const void *buf, u32 blocks);
 void sdmmc_read_ahead_invalidate(u32 sector, u32 blocks);
-#endif
-#if defined(EMUMMC_DDR200_READ_AHEAD) || defined(EMUMMC_DDR200_ADMA_PROBE)
 void sdmmc_reset_private_dma(void);
-#endif
 int sdmmc_storage_init_mmc(sdmmc_storage_t *storage, sdmmc_t *sdmmc, u32 bus_width, u32 type);
 int sdmmc_storage_set_mmc_partition(sdmmc_storage_t *storage, u32 partition);
 int sdmmc_storage_init_sd(sdmmc_storage_t *storage, sdmmc_t *sdmmc, u32 bus_width, u32 type);
@@ -134,33 +129,19 @@ bool sdmmc_ddr200_prepare_suspend(sdmmc_storage_t *storage);
 bool sdmmc_ddr200_profile_ready(const sdmmc_storage_t *storage);
 bool sdmmc_ddr200_initial(sdmmc_storage_t *storage, const u8 *functions);
 bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing);
-bool sdmmc_ddr200_recover(sdmmc_storage_t *storage, u32 sector, bool degrade);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 bool sdmmc_ddr200_retry_io(sdmmc_storage_t *storage, u32 sector, u32 failed[4], bool exhausted);
-#endif
 void sdmmc_ddr200_count_io(sdmmc_storage_t *storage, u32 blocks, u64 elapsed);
 int sdmmc_storage_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 count, void *buf, u32 write);
-#ifdef EMUMMC_DDR200_STREAM
 bool sdmmc_storage_read_issue(sdmmc_storage_t *storage, u32 sector, u32 count, void *buf);
 bool sdmmc_storage_read_finish(sdmmc_storage_t *storage, u32 *done);
 void sdmmc_read_ahead_quiesce(void);
 int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 blocks, void *out);
-#endif
 bool sdmmc_storage_wait_ready(sdmmc_storage_t *storage, u64 deadline);
 int sdmmc_sd_switch(sdmmc_storage_t *storage, u8 *status, u32 argument);
 void sdmmc_sd_set_current_limit(sdmmc_storage_t *storage, u16 current_limit, u8 *status);
 
-#ifdef EMUMMC_DDR200_MATRIX
-bool sdmmc_ddr200_matrix_step(sdmmc_storage_t *storage);
-void sdmmc_ddr200_matrix_skip(sdmmc_storage_t *storage);
-#endif
 
 #endif
 
-#ifdef EMUMMC_DDR200_ADMA_PROBE
 u64 sdmmc_adma_table(u64 dma, u32 bytes);
 bool sdmmc_adma_remap(void);
-#endif
-#ifdef EMUMMC_DDR200_DLL_DIAG
-void sdmmc_ddr200_matrix_restart(void);
-#endif
