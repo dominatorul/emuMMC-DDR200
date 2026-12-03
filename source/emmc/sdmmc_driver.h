@@ -346,6 +346,14 @@ int  sdmmc_init(sdmmc_t *sdmmc, u32 id, u32 power, u32 bus_width, u32 type, int 
 void sdmmc_end(sdmmc_t *sdmmc);
 void sdmmc_init_cmd(sdmmc_cmd_t *cmdbuf, u16 cmd, u32 arg, u32 rsp_type, u32 check_busy);
 int  sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out);
+#ifdef EMUMMC_DDR200_STREAM
+#ifndef EMUMMC_DDR200_ADMA_PROBE
+#error "EMUMMC_DDR200_STREAM requires EMUMMC_DDR200_ADMA_PROBE"
+#endif
+bool sdmmc_async_pending(const sdmmc_t *sdmmc);
+int  sdmmc_execute_read_async(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out);
+int  sdmmc_finish_read_async(sdmmc_t *sdmmc, u32 *blkcnt_out);
+#endif
 int  sdmmc_enable_low_voltage(sdmmc_t *sdmmc);
 #ifdef EMUMMC_SDMMC_UHS_DDR200_SUPPORT
 void sdmmc_ddr200_restore_host_cfg(sdmmc_t *sdmmc);

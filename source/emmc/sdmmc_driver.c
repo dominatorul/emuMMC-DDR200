@@ -1342,6 +1342,24 @@ static int _sdmmc_update_dma(sdmmc_t *sdmmc)
 	return 0;
 }
 
+static int _sdmmc_execute_cmd_complete(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 blkcnt, u32 *blkcnt_out, int result);
+
+#ifdef EMUMMC_DDR200_STREAM
+enum { SdmmcAsyncIssued = 2 };
+/* One SDMMC1 read may stay in flight after the FS call returns. Every
+   storage entry finishes it under the emuMMC locks before using the host. */
+static struct {
+	bool pending, sample, disable_clock, memcpy_buf;
+	u8 dma_select;
+	u16 adma_irq;
+	u32 blkcnt;
+	u64 started;
+	sdmmc_cmd_t cmd;
+	sdmmc_req_t req;
+} _async;
+static bool _async_issue;
+#endif
+
 static int _sdmmc_execute_cmd_inner(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out, u64 *dma_us)
 {
 	sdmmc->command_failure = DdrCommandInhibit;
@@ -1403,6 +1421,15 @@ DPRINTF("rsp(%d): %08X, %08X, %08X, %08X\n", result,
 				u32 detail = cmd->cmd == SD_SWITCH ? ((cmd->arg >> 16) & 0x8000) | (cmd->arg & 0x0fff) : blkcnt;
 				ddr_trace_stage(DdrDma, ((u32)cmd->cmd << 16) | detail);
 			}
+#ifdef EMUMMC_DDR200_STREAM
+			/* The card has accepted the command and the ADMA2 engine owns the
+			   transfer. Return now and let the caller finish it later. */
+			if (_async_issue) {
+				_async.blkcnt = blkcnt;
+				_async.memcpy_buf = sdmmc_memcpy_buf;
+				return SdmmcAsyncIssued;
+			}
+#endif
 			u64 dma_start = dma_us ? get_tmr_us() : 0;
 			result = _sdmmc_update_dma(sdmmc);
 			if (dma_us)
@@ -1410,6 +1437,11 @@ DPRINTF("rsp(%d): %08X, %08X, %08X, %08X\n", result,
 		}
 	}
 
+	return _sdmmc_execute_cmd_complete(sdmmc, cmd, req, blkcnt, blkcnt_out, result);
+}
+
+static int _sdmmc_execute_cmd_complete(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 blkcnt, u32 *blkcnt_out, int result)
+{
 	_sdmmc_mask_interrupts(sdmmc);
 
 	if (result)
@@ -1814,6 +1846,43 @@ void sdmmc_init_cmd(sdmmc_cmd_t *cmdbuf, u16 cmd, u32 arg, u32 rsp_type, u32 che
 	cmdbuf->check_busy = check_busy;
 }
 
+static int _sdmmc_execute_cmd_finish(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out,
+	int result, bool sample, u64 started, u64 dma_us, int should_disable_sd_clock, u8 dma_select, u16 adma_irq);
+
+#ifdef EMUMMC_DDR200_STREAM
+bool sdmmc_async_pending(const sdmmc_t *sdmmc)
+{
+	return sdmmc->id == SDMMC_1 && _async.pending;
+}
+
+int sdmmc_execute_read_async(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out)
+{
+	if (sdmmc->id != SDMMC_1 || _async.pending || !req || req->is_write)
+		return 0;
+	_async_issue = true;
+	int result = sdmmc_execute_cmd(sdmmc, cmd, req, blkcnt_out);
+	_async_issue = false;
+	/* A command that failed before the data phase ran the normal path. */
+	return result && _async.pending;
+}
+
+int sdmmc_finish_read_async(sdmmc_t *sdmmc, u32 *blkcnt_out)
+{
+	if (!sdmmc_async_pending(sdmmc))
+		return 0;
+	_async.pending = false;
+	sdmmc_memcpy_buf = _async.memcpy_buf;
+	u64 dma_start = get_tmr_us();
+	int result = _sdmmc_update_dma(sdmmc);
+	u64 dma_us = get_tmr_us() - dma_start;
+	result = _sdmmc_execute_cmd_complete(sdmmc, &_async.cmd, &_async.req, _async.blkcnt, blkcnt_out, result);
+	/* Leave throughput samples to the synchronous path. The wait here
+	   excludes the time the card spent streaming in the background. */
+	return _sdmmc_execute_cmd_finish(sdmmc, &_async.cmd, &_async.req, blkcnt_out, result, false,
+		_async.started, dma_us, _async.disable_clock, _async.dma_select, _async.adma_irq);
+}
+#endif
+
 int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out)
 {
 	sdmmc->command_failure = DdrCommandClock;
@@ -1848,12 +1917,42 @@ int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *b
 		usleep((8000 + sdmmc->divisor - 1) / sdmmc->divisor);
 	}
 
+	u8 dma_select = 0;
+	u16 adma_irq = 0;
 #ifdef EMUMMC_DDR200_ADMA_PROBE
-	u8 dma_select = sd_data ? sdmmc->regs->hostctl & SDHCI_CTRL_DMA_MASK : 0;
-	u16 adma_irq = sd_data ? sdmmc->regs->errintstsen & SDHCI_ERR_INT_ADMA_ERROR : 0;
+	dma_select = sd_data ? sdmmc->regs->hostctl & SDHCI_CTRL_DMA_MASK : 0;
+	adma_irq = sd_data ? sdmmc->regs->errintstsen & SDHCI_ERR_INT_ADMA_ERROR : 0;
 #endif
 	int result = _sdmmc_execute_cmd_inner(sdmmc, cmd, req, blkcnt_out, sample ? &dma_us : NULL);
-#ifdef EMUMMC_DDR200_ADMA_PROBE
+#ifdef EMUMMC_DDR200_STREAM
+	if (result == SdmmcAsyncIssued) {
+		_async.pending = true;
+		_async.sample = sample;
+		_async.started = started;
+		_async.disable_clock = should_disable_sd_clock;
+		_async.dma_select = dma_select;
+		_async.adma_irq = adma_irq;
+		_async.cmd = *cmd;
+		_async.req = *req;
+		if (blkcnt_out)
+			*blkcnt_out = _async.blkcnt;
+		return 1;
+	}
+#endif
+	return _sdmmc_execute_cmd_finish(sdmmc, cmd, req, blkcnt_out, result, sample, started, dma_us,
+		should_disable_sd_clock, dma_select, adma_irq);
+}
+
+static int _sdmmc_execute_cmd_finish(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *blkcnt_out,
+	int result, bool sample, u64 started, u64 dma_us, int should_disable_sd_clock, u8 dma_select, u16 adma_irq)
+{
+	bool sd_data = sdmmc->id == SDMMC_1 && req;
+#ifndef EMUMMC_DDR200_ADMA_PROBE
+	(void)dma_select;
+	(void)adma_irq;
+	(void)sd_data;
+	(void)cmd;
+#else
 	if (sd_data) {
 		sdmmc->regs->hostctl = (sdmmc->regs->hostctl & ~SDHCI_CTRL_DMA_MASK) | dma_select;
 		sdmmc->regs->errintstsen = (sdmmc->regs->errintstsen & ~SDHCI_ERR_INT_ADMA_ERROR) | adma_irq;

@@ -1,0 +1,185 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Host model of the background sequential stream: data integrity,
+   overlap of the in-flight read with the caller, write invalidation,
+   failure pause and reset. */
+#include <assert.h>
+#include <stdio.h>
+#include "../source/emmc/sdmmc_read_ahead.c"
+
+enum { Sectors = 65536 };
+static u64 time_us = 10;
+static bool issue_fails, finish_fails, before_io_ok = true;
+static unsigned issued, finished, plain_reads, plain_blocks;
+static u32 inflight_sector, inflight_count;
+static void *inflight_buf;
+static bool pending;
+static u32 generation;   /* bumps when the "card" is written */
+static u32 written_lo, written_hi;
+
+u64 get_tmr_us(void) { return time_us += 5; }
+bool sdmmc_get_sd_inserted(void) { return true; }
+Result svcMapDeviceAddressSpaceAligned(Handle das, Handle process, u64 address, u64 size, u64 dma, u32 perm)
+{ (void)das; (void)process; (void)address; (void)size; (void)dma; (void)perm; return 0; }
+Result svcUnmapDeviceAddressSpace(Handle das, Handle process, u64 address, u64 size, u64 dma)
+{ (void)das; (void)process; (void)address; (void)size; (void)dma; return 0; }
+void armDCacheFlush(void *addr, size_t size) { (void)addr; (void)size; }
+void armDCacheClean(void *addr, size_t size) { (void)addr; (void)size; }
+
+static u8 card_byte(u32 sector, u32 offset)
+{
+    u32 g = sector >= written_lo && sector < written_hi ? generation : 0;
+    return (u8)(sector * 31u + offset * 7u + g * 13u);
+}
+static void fill(u8 *out, u32 sector, u32 count)
+{
+    for (u32 s = 0; s < count; ++s)
+        for (u32 i = 0; i < 512; ++i)
+            out[s * 512 + i] = card_byte(sector + s, i);
+}
+
+int sdmmc_storage_read(sdmmc_storage_t *storage, u32 sector, u32 count, void *buf)
+{
+    (void)storage;
+    assert(!pending);
+    ++plain_reads;
+    plain_blocks += count;
+    fill(buf, sector, count);
+    return 1;
+}
+bool sdmmc_storage_read_issue(sdmmc_storage_t *storage, u32 sector, u32 count, void *buf)
+{
+    (void)storage;
+    assert(!pending);
+    assert((u8 *)buf >= read_window.data && (u8 *)buf + count * 512 <= read_window.data + sizeof(read_window.data));
+    if (issue_fails)
+        return false;
+    ++issued;
+    pending = true;
+    inflight_sector = sector;
+    inflight_count = count;
+    inflight_buf = buf;
+    return true;
+}
+bool sdmmc_storage_read_finish(sdmmc_storage_t *storage, u32 *done)
+{
+    (void)storage;
+    assert(pending);
+    pending = false;
+    ++finished;
+    if (finish_fails) {
+        memset(inflight_buf, 0xee, inflight_count * 512);
+        *done = 0;
+        return false;
+    }
+    fill(inflight_buf, inflight_sector, inflight_count);
+    *done = inflight_count;
+    return true;
+}
+bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing)
+{ (void)storage; (void)sector; (void)writing; assert(!pending); return before_io_ok; }
+void sdmmc_ddr200_count_io(sdmmc_storage_t *storage, u32 blocks, u64 elapsed)
+{ (void)storage; assert(blocks && elapsed <= blocks * 4); }
+/* Legacy read-ahead references that the stream build never reaches. */
+int sdmmc_storage_transfer(sdmmc_storage_t *s, u32 *d, u32 a, u32 b, void *c, u32 w)
+{ (void)s; (void)d; (void)a; (void)b; (void)c; (void)w; assert(false); return 0; }
+bool sdmmc_ddr200_recover(sdmmc_storage_t *s, u32 sector, bool degrade)
+{ (void)s; (void)sector; (void)degrade; assert(false); return false; }
+void sdmmc_set_ddr200_tap(sdmmc_t *h, u32 tap) { (void)h; (void)tap; assert(false); }
+void ddr_trace_read_ahead(u32 blocks) { (void)blocks; }
+void ddr_trace_read_ahead_map(Result r) { assert(!r); }
+void ddr_trace_read_ahead_fill(bool ok) { (void)ok; }
+void ddr_trace_batch_refused(enum DdrBatchRefusal r) { (void)r; }
+void ddr_trace_batch_seq(u32 blocks, bool hit) { (void)blocks; (void)hit; }
+void ddr_trace_descriptor_mapping(bool unmap, u32 handle, Result result) { (void)unmap; (void)handle; (void)result; }
+void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result) { (void)step; (void)detail; (void)result; }
+void ddr_trace_dma_begin(void) {}
+void ddr_trace_dma_sample(enum DdrDmaSample sample, const sdmmc_t *target, ddr_eye_t eye,
+    u64 elapsed, u32 blocks, u32 resumes, enum DdrDmaResult result)
+{ (void)sample; (void)target; (void)eye; (void)elapsed; (void)blocks; (void)resumes; (void)result; }
+volatile Handle *sdmmc_das_handle;
+
+static t210_sdmmc_t regs = {.hcver = 3, .capareg = SDHCI_CAN_ADMA2,
+    .hostctl2 = SDHCI_HOST_VERSION_4_EN | SDHCI_ADDRESSING_64BIT_EN};
+static sdmmc_t host = {.regs = &regs, .id = SDMMC_1, .divisor = 199680};
+static sdmmc_storage_t card = {.sdmmc = &host, .has_sector_access = true, .sec_cnt = Sectors,
+    .ddr = {.ready = true}};
+static u8 out[512 * 1024], expect[512 * 1024];
+
+/* One FS call: lock (finishes any background read), read, unlock. */
+static void fs_read(u32 sector, u32 count)
+{
+    sdmmc_read_ahead_quiesce();
+    assert(sdmmc_stream_read(&card, 1, sector, count, out));
+    fill(expect, sector, count);
+    assert(!memcmp(out, expect, count * 512));
+}
+
+int main(void)
+{
+    /* Sequential 512 KiB reads: after run-in, every call is served from
+       the stream and one read is always in flight on return. */
+    for (u32 s = 0; s < 48 * 1024; s += 1024)
+        fs_read(s, 1024);
+    /* 48 requests: the first two go direct, the other 46 come from 1 MiB
+       background reads, which stay up to 2 MiB ahead of the reader. */
+    assert(plain_reads == 2 && issued == 25 && pending);
+
+    /* A random read waits for the background read and goes direct. */
+    unsigned before = plain_reads;
+    fs_read(123, 8);
+    assert(plain_reads == before + 1 && !pending);
+
+    /* Restart a stream; a write into buffered data invalidates it. */
+    stream_reset();
+    for (u32 s = 0; s < 8192; s += 1024) fs_read(s, 1024);
+    sdmmc_read_ahead_quiesce();
+    written_lo = 8192; written_hi = 8192 + 4096; ++generation;
+    sdmmc_read_ahead_invalidate(8192, 4096);
+    fs_read(8192, 1024);  /* must see the new data */
+    fs_read(9216, 1024);
+
+    /* Unaligned sequential sizes straddle both halves. */
+    stream_reset();
+    for (u32 s = 20000; s < 20000 + 40 * 300; s += 300) fs_read(s, 300);
+
+    /* A failed background read is discarded, pauses the stream and the
+       caller still gets correct data from the plain path. */
+    stream_reset();
+    for (u32 s = 30000; s < 30000 + 4096; s += 1024) fs_read(s, 1024);
+    finish_fails = true;
+    before = plain_reads;
+    fs_read(30000 + 4096, 1024);       /* the failed half is never served */
+    finish_fails = false;
+    unsigned issued_paused = issued;
+    for (u32 s = 30000 + 5120; s < 30000 + 9216; s += 1024)
+        fs_read(s, 1024);
+    assert(plain_reads >= before + 2 && issued == issued_paused);   /* paused */
+    time_us += StreamPauseUs;
+    fs_read(30000 + 9216, 1024);
+    fs_read(30000 + 10240, 1024);
+    assert(issued > issued_paused);
+
+    /* Issue failure leaves no read pending. */
+    sdmmc_read_ahead_quiesce();
+    stream_reset();
+    issue_fails = true;
+    time_us += StreamPauseUs;
+    for (u32 s = 40000; s < 44096; s += 1024) fs_read(s, 1024);
+    assert(!pending);
+    issue_fails = false;
+
+    /* Near the end of the card no read past sec_cnt is issued. */
+    stream_reset();
+    time_us += StreamPauseUs;
+    for (u32 s = Sectors - 4096; s < Sectors; s += 1024) fs_read(s, 1024);
+    sdmmc_read_ahead_quiesce();
+    assert(!pending);
+
+    /* Reset retires an in-flight read. */
+    for (u32 s = 0; s < 4096; s += 1024) fs_read(s, 1024);
+    sdmmc_reset_private_dma();
+    assert(!pending && !stream.half[0].blocks && !stream.half[1].blocks);
+
+    puts("DDR200 stream overlaps sequential reads, keeps data exact, invalidates writes and pauses after failures");
+    return 0;
+}

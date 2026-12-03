@@ -140,6 +140,12 @@ bool sdmmc_ddr200_retry_io(sdmmc_storage_t *storage, u32 sector, u32 failed[4], 
 #endif
 void sdmmc_ddr200_count_io(sdmmc_storage_t *storage, u32 blocks, u64 elapsed);
 int sdmmc_storage_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 count, void *buf, u32 write);
+#ifdef EMUMMC_DDR200_STREAM
+bool sdmmc_storage_read_issue(sdmmc_storage_t *storage, u32 sector, u32 count, void *buf);
+bool sdmmc_storage_read_finish(sdmmc_storage_t *storage, u32 *done);
+void sdmmc_read_ahead_quiesce(void);
+int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 blocks, void *out);
+#endif
 bool sdmmc_storage_wait_ready(sdmmc_storage_t *storage, u64 deadline);
 int sdmmc_sd_switch(sdmmc_storage_t *storage, u8 *status, u32 argument);
 void sdmmc_sd_set_current_limit(sdmmc_storage_t *storage, u16 current_limit, u8 *status);

@@ -420,6 +420,10 @@ void mutex_lock_handler(int mmc_id)
     ddr_watchdog_phase(thread, DdrOpWaitNand);
     lock_mutex(nand_mutex);
     ddr_watchdog_phase(thread, DdrOpRunning);
+#ifdef EMUMMC_DDR200_STREAM
+    /* A background stream read may still own SDMMC1. */
+    sdmmc_read_ahead_quiesce();
+#endif
 }
 
 void mutex_unlock_handler(int mmc_id)
@@ -756,8 +760,21 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
 
         if (mmc_id == FS_SDMMC_SD)
         {
+#ifdef EMUMMC_DDR200_STREAM
+            bool streamable = native_sd_opened && boot_power_window_closed &&
+                bufSize >= (u64)num_sectors * 512;
+            if (streamable ? sdmmc_stream_read(&sd_storage, *sdmmc_das_handle, sector, num_sectors, buf) :
+                sdmmc_storage_read(&sd_storage, sector, num_sectors, buf))
+            {
+                ddr_trace_io(false);
+                mutex_unlock_handler(mmc_id);
+                return 0;
+            }
+            mutex_unlock_handler(mmc_id);
+            return FS_READ_WRITE_ERROR;
+#endif
             bool read_ahead = false;
-#ifdef EMUMMC_DDR200_READ_AHEAD
+#if defined(EMUMMC_DDR200_READ_AHEAD) && !defined(EMUMMC_DDR200_STREAM)
             read_ahead = native_sd_opened && boot_power_window_closed &&
                 bufSize >= (u64)num_sectors * 512 &&
                 sdmmc_read_ahead(&sd_storage, *sdmmc_das_handle, sector, num_sectors, buf);

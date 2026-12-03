@@ -461,7 +461,25 @@ static bool fallback(sdmmc_storage_t *storage, enum DdrRate from, u8 status[64])
 {
     ddr_policy_t *policy = &storage->ddr;
     policy->ready = false;
-#ifndef EMUMMC_FORCE_DDR200
+#ifdef EMUMMC_DDR200_ONLY
+    /* No SDR104 fallback: retrain 199.68 MHz with a full sweep. If the
+       card's mode is unknown, switch it into DDR200 again from SDR12. */
+    (void)from;
+    memset(policy->history, 0, sizeof(policy->history));
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (policy->rate != DdrRateFull && !enter_from_sdr104(storage, status))
+            continue;
+        if (train(storage, DdrRateFull, DdrSweepRecovery, false, 0, -1)) {
+            policy->ready = true;
+            storage->csd.busspeed = 200;
+            policy->blocks = policy->busy_us = 0;
+            ddr_trace_stage(DdrReady, storage->sdmmc->divisor);
+            ddr_trace_ladder(DdrRateFull, true, policy->unstable, policy->upgrades);
+            return true;
+        }
+        policy->rate = DdrRateUnknown;
+    }
+#elif !defined(EMUMMC_FORCE_DDR200)
     if (from == DdrRateFull) {
         policy->unstable = true;
         policy->retry_at = get_tmr_us() + ddr_retry_delay(policy->upgrades);
@@ -499,7 +517,12 @@ bool sdmmc_ddr200_initial(sdmmc_storage_t *storage, const u8 *functions)
     storage->ddr.rate = DdrRateSdr104;
     if (!enter_ddr(storage, status) ||
         !train(storage, DdrRateFull, DdrSweepInitial, false, 0, -1))
+#ifdef EMUMMC_DDR200_ONLY
+        return (void)supports_sdr104, fallback(storage, DdrRateFull, status) &&
+            (storage->ddr.capable = true);
+#else
         return supports_sdr104 && fallback(storage, DdrRateFull, status);
+#endif
     storage->ddr.capable = true;
     storage->csd.busspeed = 200;
     ddr_trace_ladder(DdrRateFull, true, false, 0);
@@ -735,7 +758,7 @@ bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing)
         policy->last_write = now;
     /* Narrow eyes have passed two read probes. A lower clock gives writes
        more margin because a partially programmed CMD25 cannot be retried. */
-#ifndef EMUMMC_FORCE_DDR200
+#if !defined(EMUMMC_FORCE_DDR200) && !defined(EMUMMC_DDR200_ONLY)
     bool guard_write = writing;
 #else
     bool guard_write = false;

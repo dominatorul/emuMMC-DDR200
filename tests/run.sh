@@ -37,3 +37,8 @@ for variant in ordinary read-ahead; do
         -Wl,--gc-sections -o "$out/test_ddr200_adma"
     ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$out/test_ddr200_adma"
 done
+
+"${CC:-clang}" -std=gnu2x -O1 -g -fsanitize=address,undefined \
+    -DEMUMMC_SDMMC_UHS_DDR200_SUPPORT -DEMUMMC_DDR200_ADMA_PROBE -DEMUMMC_DDR200_READ_AHEAD -DEMUMMC_DDR200_STREAM \
+    tests/test_ddr200_stream.c -o "$out/test_ddr200_stream"
+ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$out/test_ddr200_stream"

@@ -345,6 +345,59 @@ int sdmmc_storage_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 
     return storage_transfer_once(storage, done, sector, count, buf, write);
 }
 
+#ifdef EMUMMC_DDR200_STREAM
+/* Start a CMD18 and return once the card has answered. The data phase runs
+   in the background until sdmmc_storage_read_finish(). */
+bool sdmmc_storage_read_issue(sdmmc_storage_t *storage, u32 sector, u32 count, void *buf)
+{
+	sdmmc_t *host = storage->sdmmc;
+	if (!storage->initialized || host->id != SDMMC_1 || sdmmc_async_pending(host) ||
+	    !sdmmc_adma2_supported(host))
+		return false;
+	sdmmc_cmd_t cmd;
+	sdmmc_init_cmd(&cmd, MMC_READ_MULTIPLE_BLOCK, sector, SDMMC_RSP_TYPE_1, 0);
+	sdmmc_req_t req = {
+		.buf = buf, .num_sectors = count, .blksize = 512,
+		.is_write = 0, .is_multi_block = 1, .auto_command = SdmmcAutoStop,
+	};
+	u32 blocks = 0;
+	if (sdmmc_execute_read_async(host, &cmd, &req, &blocks) && blocks == count)
+		return true;
+	/* Not started, or started short: finish it so the host is idle. */
+	if (sdmmc_async_pending(host))
+		sdmmc_storage_read_finish(storage, &blocks);
+	else if (host->command_failure >= DdrCommandResponse && !stop_failed_transfer(storage)) {
+		storage->ddr.ready = false;
+		storage->ddr.rate = DdrRateUnknown;
+	}
+	return false;
+}
+
+bool sdmmc_storage_read_finish(sdmmc_storage_t *storage, u32 *done)
+{
+	sdmmc_t *host = storage->sdmmc;
+	*done = 0;
+	if (!sdmmc_async_pending(host))
+		return false;
+	if (sdmmc_finish_read_async(host, done))
+		return true;
+	*done = 0;
+	u32 failure = host->command_failure;
+	u32 irq = host->command_irq;
+	u16 auto_stop_error = host->command_auto_stop_error;
+	sdmmc_dma_progress_t progress = host->dma_progress;
+	if (failure >= DdrCommandResponse && !stop_failed_transfer(storage)) {
+		storage->ddr.ready = false;
+		storage->ddr.rate = DdrRateUnknown;
+	}
+	host->command_failure = failure;
+	host->command_irq = irq;
+	host->command_auto_stop_error = auto_stop_error;
+	host->dma_progress = progress;
+	return false;
+}
+#endif
+
 #ifdef EMUMMC_DDR200_ADMA_PROBE
 static int wake_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 count, void *buf, u32 write)
 {
