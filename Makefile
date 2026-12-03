@@ -22,7 +22,10 @@ include $(DEVKITPRO)/libnx/switch_rules
 ARCH	:=	-march=armv8-a -mtune=cortex-a57 -mtp=soft -fPIE
 
 # Current max usage is 0x4600. (512 * 34 FatFS file objects + 1 fsync buffer).
-DEFINES := -DINNER_HEAP_SIZE=0x8000 $(EXTRA_DEFINES)
+# Embedded in the KIP so SDBench can name the build: the release tag, or
+# tag-commits-hash for builds between releases.
+DDR200_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
+DEFINES := -DINNER_HEAP_SIZE=0x8000 -DDDR200_VERSION=\"$(DDR200_VERSION)\" $(EXTRA_DEFINES)
 
 CFLAGS	:=	-Wall -O2 -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables \
 			$(ARCH) $(DEFINES)

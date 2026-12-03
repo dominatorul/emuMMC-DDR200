@@ -32,6 +32,11 @@
 #include "soc/gpio.h"
 
 // Prototypes
+// SDBench finds this string in bootloader/sys/emummc.kipm to name the build
+// in its log.
+__attribute__((used, section(".ddr200.version")))
+static const char ddr200_version[] = "emuMMC-DDR200 " DDR200_VERSION;
+
 void __init();
 void __initheap(void);
 void setup_hooks(void);

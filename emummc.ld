@@ -56,6 +56,7 @@ SECTIONS
 	__rodata_start = . ;
 
 	.nx-module-name : { KEEP (*(.nx-module-name)) } :rodata
+	.ddr200-version : { KEEP (*(.ddr200.version)) } :rodata
 
 	.rodata :
 	{
