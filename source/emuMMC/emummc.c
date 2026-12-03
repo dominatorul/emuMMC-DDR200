@@ -799,8 +799,11 @@ uint64_t sdmmc_wrapper_write(int mmc_id, unsigned int sector, unsigned int num_s
     u32 slot = ddr_watchdog_enter((uintptr_t)armGetTls(), DdrOpWrite, mmc_id);
     u64 started = mmc_id == FS_SDMMC_SD ? get_tmr_us() : 0;
     u64 result = controller_write(mmc_id, sector, num_sectors, buf, bufSize);
-    if (!result && mmc_id == FS_SDMMC_SD)
-        ddr_trace_fs_perf(true, num_sectors, get_tmr_us() - started);
+    if (!result && mmc_id == FS_SDMMC_SD) {
+        u64 finished = get_tmr_us();
+        ddr_trace_fs_perf(true, num_sectors, finished - started);
+        ddr_trace_fs_write(sector, num_sectors, started, finished);
+    }
     ddr_watchdog_leave(slot);
     return result;
 }

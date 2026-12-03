@@ -286,6 +286,33 @@ void ddr_trace_sd_perf(const sdmmc_t *host, bool write, bool succeeded, bool cop
     }
 }
 
+static _Atomic u32 write_calls, write_sequential, write_small, write_medium, largest_write;
+static _Atomic u32 write_next, write_gaps;
+static _Atomic u64 write_last_end, write_gap_us;
+
+/* Sizes: small is 32 KiB or less, medium up to 128 KiB. A gap is the time
+   from one write's return to the next write's start, counted when under
+   20 ms, i.e. while FS is busy writing. */
+void ddr_trace_fs_write(u32 sector, u32 blocks, u64 started, u64 finished)
+{
+    ++write_calls;
+    if (sector == write_next)
+        ++write_sequential;
+    write_next = sector + blocks;
+    if (blocks <= 64)
+        ++write_small;
+    else if (blocks <= 256)
+        ++write_medium;
+    if (blocks > largest_write)
+        largest_write = blocks;
+    u64 last = write_last_end;
+    if (last && started > last && started - last < 20000) {
+        ++write_gaps;
+        write_gap_us += started - last;
+    }
+    write_last_end = finished;
+}
+
 void ddr_trace_fs_perf(bool write, u32 blocks, u64 elapsed)
 {
     atomic_fetch_add_explicit(&fs_stats[write][0], blocks, memory_order_relaxed);
@@ -340,7 +367,7 @@ void ddr_trace_power(enum DdrPowerEvent event, bool ok)
 void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
 {
     ctx->report_identifier = get_tmr_us();
-    ctx->gprs[0] = 0x4444523230300021ull;
+    ctx->gprs[0] = 0x4444523230300022ull;
     ctx->gprs[1] = checkpoint;
     ctx->gprs[2] = ((u64)large_read_commands << 32) | large_read_restarts;
     ctx->gprs[3] = ((u64)MIN(stream_requests, 0xffffu) << 48) | ((u64)reasserts << 32) | runtime_events;
@@ -382,6 +409,12 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
     data[HistoryCount - DmaCount + DdrDmaStats][1] = io_errors;
     /* Cache status: code 0-7, SCR 8-19, extension count 20-27, support
        byte 28-35, first SFC 36-51. */
+    data[HistoryCount - DmaCount + DdrDmaWritePattern][0] = (u64)write_calls |
+        (u64)write_sequential << 32;
+    data[HistoryCount - DmaCount + DdrDmaWritePattern][1] = (u64)MIN(write_small, 0xfffffu) |
+        (u64)MIN(write_medium, 0xfffffu) << 20 | (u64)MIN(largest_write, 0xffffffu) << 40;
+    ctx->pc = write_gap_us;
+    ctx->module_base = write_gaps;
     data[HistoryCount - DmaCount + DdrDmaCache][0] = cache_flushes;
     data[HistoryCount - DmaCount + DdrDmaCache][1] = cache_flush_us;
     data[HistoryCount - DmaCount + DdrDmaCacheStatus][0] = cache_status;

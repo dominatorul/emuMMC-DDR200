@@ -31,6 +31,8 @@ void ddr_trace_read_recovery(const sdmmc_t *host, bool succeeded);
 void ddr_trace_sd_perf(const sdmmc_t *host, bool write, bool succeeded, bool copied,
                        u32 blocks, u64 elapsed_us, u64 dma_us);
 void ddr_trace_fs_perf(bool write, u32 blocks, u64 elapsed_us);
+/* One SD filesystem write as FS issued it, for the write pattern. */
+void ddr_trace_fs_write(u32 sector, u32 blocks, u64 started_us, u64 finished_us);
 void ddr_trace_read_ahead_map(Result result);
 void ddr_trace_read_ahead(u32 blocks);
 void ddr_trace_read_ahead_fill(bool succeeded);
@@ -44,11 +46,10 @@ enum DdrDropReason { DdrDropUnknown, DdrDropNoEye, DdrDropMargin, DdrDropScratch
     DdrDropProbeIo, DdrDropMismatch, DdrDropDeadline, DdrDropClockSetup, DdrDropWriteMargin,
     DdrDropDiagnostic, DdrDropWakeCheck, DdrDropSuspend, DdrDropLinkLost, DdrDropRetryLimit };
 
-/* Report slots at the end of the history. Slot 12 is unused, kept so the
-   decoder's offsets stay put. */
+/* Report slots at the end of the history. */
 enum DdrDmaSample { DdrDmaPower = 0, DdrDmaCache = 1, DdrDmaWriteTotals = 2, DdrDmaMappings = 3,
     DdrDmaCacheStatus = 4, DdrDmaHandoff = 5, DdrDmaTotals = 6, DdrDmaHost = 7, DdrDmaStream = 8,
-    DdrDmaStats = 13, DdrDmaLastDrop, DdrDmaFailures, DdrDmaFailureCount = 8,
+    DdrDmaWritePattern = 12, DdrDmaStats = 13, DdrDmaLastDrop, DdrDmaFailures, DdrDmaFailureCount = 8,
     DdrDmaSamples = DdrDmaFailures + DdrDmaFailureCount };
 
 void ddr_trace_sdma_restart(bool handoff);

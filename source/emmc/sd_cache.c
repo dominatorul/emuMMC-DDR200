@@ -72,16 +72,23 @@ static bool probe(sdmmc_storage_t *storage, u8 *buf)
         report(storage, DdrCacheNoCmd48, 0);
         return false;
     }
+    /* A known pattern shows whether the card's data reached the buffer. */
+    memset(buf, 0xa5, 512);
     if (!sd_storage_ext_reg(storage, false, ext_arg(0, 0, 0, 512), buf)) {
         report(storage, DdrCacheInfoFailed, 0);
         return false;
     }
-    unsigned length = le16(buf + 2), count = buf[4], next = 16;
-    cache.detail = count | (u32)le16(buf + 16) << 16;
-    if (le16(buf) != 0 || length > 512) {
-        report(storage, DdrCacheBadInfo, cache.detail);
+    unsigned length = le16(buf + 2), count = buf[4], next = 16, untouched = 0;
+    for (unsigned i = 0; i < 512; ++i)
+        untouched += buf[i] == 0xa5;
+    if (le16(buf) != 0 || length > 512 || !count) {
+        /* count | length << 8 | untouched bytes << 18 | revision != 0 << 28 */
+        report(storage, !count && le16(buf) == 0 && length <= 512 ? DdrCacheNoExtension :
+            DdrCacheBadInfo, count | MIN(length, 1023u) << 8 | MIN(untouched, 1023u) << 18 |
+            (u32)(le16(buf) != 0) << 28);
         return false;
     }
+    cache.detail = count | (u32)le16(buf + 16) << 16;
     for (unsigned i = 0; i < count && next >= 16 && next + 48 <= length; ++i) {
         const u8 *ext = buf + next;
         next = le16(ext + 40);

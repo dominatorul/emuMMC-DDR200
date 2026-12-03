@@ -12,7 +12,7 @@ from pathlib import Path
 
 MAGIC = 0x32454641  # 'AFE2'
 TRACE_ID = 0x44445232303000
-VERSIONS = (31, 32, 33)
+VERSIONS = (31, 32, 33, 34)
 WAKE_FAILURE = 0xDD200066
 
 STAGES = (
@@ -57,7 +57,7 @@ RUNTIME_SLOTS = 48 - STREAM_SLOTS - FIXED_SLOTS
 FIXED = HISTORY + (48 - FIXED_SLOTS) * 16
 SLOT_POWER, SLOT_CACHE, SLOT_WRITES, SLOT_MAPPINGS, SLOT_CACHE_STATUS = 0, 1, 2, 3, 4
 SLOT_HANDOFF, SLOT_READS, SLOT_HOST = 5, 6, 7
-SLOT_STREAM, SLOT_STATS, SLOT_DROP, SLOT_FAILURES = 8, 13, 14, 15
+SLOT_STREAM, SLOT_WRITE_PATTERN, SLOT_STATS, SLOT_DROP, SLOT_FAILURES = 8, 12, 13, 14, 15
 
 
 def u64(data, offset):
@@ -159,6 +159,22 @@ def print_rates(data, gprs):
     print(f'Largest Horizon read at the SD hook {(gprs[31] >> 32) / 2:.1f} KiB')
 
 
+def print_write_pattern(data, gprs):
+    calls_word, sizes = slot(data, SLOT_WRITE_PATTERN)
+    calls, sequential = calls_word & 0xFFFFFFFF, calls_word >> 32
+    if not calls:
+        return
+    small, medium, largest = sizes & 0xFFFFF, (sizes >> 20) & 0xFFFFF, sizes >> 40
+    blocks, usec = gprs[20], gprs[21]
+    gap_us, gaps = struct.unpack_from('<QQ', data, 0x110)
+    print(f'SD filesystem writes: {calls}, average {blocks / (2 * calls):.1f} KiB, largest {largest / 2:.1f} KiB, '
+          f'{sequential} continue the previous write')
+    print(f'  32 KiB or less {small}, up to 128 KiB {medium}, larger {calls - small - medium}')
+    if gaps:
+        print(f'  time inside writes {usec / 1e6:.3f}s, between back-to-back writes {gap_us / 1e6:.3f}s '
+              f'({gaps} gaps, average {gap_us / gaps:.0f} us)')
+
+
 def print_stream(data, gprs):
     maps, = struct.unpack_from('<I', data, 0x120)
     served, result = struct.unpack_from('<II', data, 0x130)
@@ -201,7 +217,11 @@ def print_write_cache(data, version):
     if code:
         print(f'  SCR: SD spec {scr & 0xF}, spec3 {(scr >> 4) & 1}, spec4 {(scr >> 5) & 1}, '
               f'CMD_SUPPORT {(scr >> 8) & 0xF:04b} (CMD48 bit 2)')
-    if code >= 6:
+    if code in (5, 6) and version >= 34:
+        print(f'  general information: {detail & 0xFF} extensions, length {(detail >> 8) & 0x3FF}, '
+              f'revision {"nonzero" if detail >> 28 & 1 else "0"}, '
+              f'{(detail >> 18) & 0x3FF}/512 bytes never written by the card')
+    elif code >= 6:
         print(f'  extension registers: {detail & 0xFF} extensions, first SFC {detail >> 16:#06x}, '
               f'performance support byte {(detail >> 8) & 0xFF:#04x}')
     average = f', average {flush_us / flushes / 1000:.2f} ms, longest {max_us / 1000:.2f} ms' if flushes else ''
@@ -283,6 +303,8 @@ def decode(path):
     print_rates(data, gprs)
     if version >= 32:
         print_write_cache(data, version)
+    if version >= 34:
+        print_write_pattern(data, gprs)
     print_stream(data, gprs)
     print_lifecycle(data, gprs)
     print_events(data, gprs)

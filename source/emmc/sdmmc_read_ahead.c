@@ -164,7 +164,9 @@ void sdmmc_read_ahead_invalidate(u32 sector, u32 blocks)
    sequential read returns, the next 1 MiB CMD18 runs in the background
    while FS copies the data out. Horizon never asks for more than 512 KiB,
    so without this the card idles for its command latency on every call.
-   A 4 MiB window does not fit: FS fails to boot with the extra BSS.
+   A 4 MiB window does not fit: FS fails to boot with the extra BSS. A
+   3 MiB window (1.5 MiB commands) boots but reads at 130 MB/s instead of
+   148 on a Samsung PRO Plus, so the card prefers 1 MiB commands.
    The next emuMMC lock finishes the in-flight read before any other use
    of the host. Reads are CRC checked like every ordinary data command. */
 enum {
@@ -178,6 +180,7 @@ enum {
     StreamPauseUs = 2000000,
     StreamOverlap = 32 * 1024 / 512,
 };
+_Static_assert(StreamHalfBlocks * 512 <= SdmmcAdmaBytes, "one fill is one ADMA2 chain");
 
 typedef struct { u32 first, blocks, used; } stream_half_t;
 static struct {
