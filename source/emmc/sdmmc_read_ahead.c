@@ -13,18 +13,23 @@ enum {
 };
 
 typedef struct { Handle das; u64 dma; bool failed; } dma_window_t;
+/* One device-mapped page holds the ADMA2 descriptors and a 512-byte buffer
+   for SD extension register commands. The buffer belongs to whoever holds
+   the SD I/O lock, so the cache code never needs an FS DMA buffer. */
+enum { ExtRegOffset = 0x800 };
 static union {
     _Alignas(0x1000) u8 page[0x1000];
     sdmmc_adma2_descriptor_t entries[SdmmcAdmaDescriptors];
 } descriptor_table;
 _Static_assert(sizeof(descriptor_table) == 0x1000, "ADMA table page");
+_Static_assert(sizeof(descriptor_table.entries) <= ExtRegOffset, "descriptors fit below the register buffer");
 static dma_window_t descriptor_mapping;
 extern volatile Handle *sdmmc_das_handle;
 static const Handle current_process = 0xFFFF8001u;
 
 static struct { _Alignas(0x1000) u8 data[ReadAheadBytes]; } read_window;
 
-/* Both FS storage mutexes protect the window and its device mapping. */
+/* The SD I/O lock protects the window and its device mapping. */
 static struct {
     dma_window_t mapping;
     bool fill_failed;
@@ -78,13 +83,35 @@ static void unmap_window(dma_window_t *mapping, void *buffer, size_t bytes)
         mapping->das = 0;
 }
 
-u64 sdmmc_read_ahead_dma(const void *buf, u32 blocks)
+static bool map_descriptor_page(void)
 {
-    uintptr_t offset = (uintptr_t)buf - (uintptr_t)read_window.data;
-    if (!read_ahead.mapping.dma || !blocks || offset >= ReadAheadBytes ||
-        (u64)blocks * 512 > ReadAheadBytes - offset)
+    if (!sdmmc_das_handle)
+        return false;
+    if (descriptor_mapping.failed && descriptor_mapping.das != *sdmmc_das_handle)
+        return sdmmc_adma_remap();
+    return map_window(&descriptor_mapping, *sdmmc_das_handle,
+        &descriptor_table, sizeof(descriptor_table), Perm_Rw);
+}
+
+static u64 window_dma(const dma_window_t *mapping, const void *base, size_t size,
+    const void *buf, u64 bytes)
+{
+    uintptr_t offset = (uintptr_t)buf - (uintptr_t)base;
+    if (!mapping->dma || !bytes || offset >= size || bytes > size - offset)
         return 0;
-    return read_ahead.mapping.dma + offset;
+    return mapping->dma + offset;
+}
+
+u64 sdmmc_private_dma(const void *buf, u64 bytes)
+{
+    u64 dma = window_dma(&read_ahead.mapping, read_window.data, ReadAheadBytes, buf, bytes);
+    return dma ? dma : window_dma(&descriptor_mapping, descriptor_table.page + ExtRegOffset,
+        512, buf, bytes);
+}
+
+u8 *sdmmc_ext_reg_buffer(void)
+{
+    return map_descriptor_page() ? descriptor_table.page + ExtRegOffset : NULL;
 }
 
 bool sdmmc_adma_remap(void)
@@ -97,16 +124,13 @@ bool sdmmc_adma_remap(void)
     if (descriptor_mapping.das == 0 || descriptor_mapping.das != *sdmmc_das_handle)
         descriptor_mapping.failed = false;
     return map_window(&descriptor_mapping, *sdmmc_das_handle,
-        &descriptor_table, sizeof(descriptor_table), Perm_R);
+        &descriptor_table, sizeof(descriptor_table), Perm_Rw);
 }
 
 u64 sdmmc_adma_table(u64 dma, u32 bytes)
 {
     if (!dma || !bytes || (dma & 7) || bytes > SdmmcAdmaBytes || dma + bytes < dma ||
-        !sdmmc_das_handle ||
-        (descriptor_mapping.failed && descriptor_mapping.das != *sdmmc_das_handle ?
-            !sdmmc_adma_remap() : !map_window(&descriptor_mapping, *sdmmc_das_handle,
-            &descriptor_table, sizeof(descriptor_table), Perm_R)))
+        !map_descriptor_page())
         return 0;
 
     unsigned count = 0;

@@ -17,7 +17,8 @@ void ddr_trace_tuning(sdmmc_t *host, const u32 raw[4], const u32 complete[4],
                       u32 count, u32 tap, u32 width, u32 selected_tap);
 void ddr_trace_card(const u8 *status, bool selected);
 void ddr_trace_io(bool write);
-enum DdrCacheEvent { DdrCacheProbed, DdrCacheEnabled, DdrCacheFlushed, DdrCacheFailed };
+enum DdrCacheEvent { DdrCacheProbed, DdrCacheEnabled, DdrCacheFailed, DdrCacheFlushed,
+    DdrCacheFlushFailed, DdrCacheLost };
 void ddr_trace_cache(enum DdrCacheEvent event, u64 detail);
 void ddr_trace_io_error(const sdmmc_t *host, u32 command, u32 blocks);
 void ddr_trace_read_recovery(const sdmmc_t *host, bool succeeded);

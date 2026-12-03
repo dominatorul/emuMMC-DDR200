@@ -24,7 +24,7 @@ ARCH	:=	-march=armv8-a -mtune=cortex-a57 -mtp=soft -fPIE
 # Current max usage is 0x4600. (512 * 34 FatFS file objects + 1 fsync buffer).
 DEFINES := -DINNER_HEAP_SIZE=0x8000 $(EXTRA_DEFINES)
 
-CFLAGS	:=	-Wall -O2 -ffunction-sections -fdata-sections \
+CFLAGS	:=	-Wall -O2 -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables \
 			$(ARCH) $(DEFINES)
 
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__

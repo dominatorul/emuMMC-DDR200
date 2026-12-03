@@ -197,22 +197,35 @@ void ddr_trace_card(const u8 *status, bool selected)
 }
 
 
-static _Atomic u32 cache_flushes, cache_flags;
-static _Atomic u64 cache_flush_us;
+static _Atomic u32 cache_flags, cache_flushes, cache_flush_failures, cache_lost;
+static _Atomic u64 cache_flush_us, cache_flush_max_us;
 
-/* Card write cache: flags hold probe bits (support byte 4 and queue byte 6
-   of the performance register) plus enabled (bit 16) and failed (bit 17). */
+/* Card write cache. Flags: probe bytes 4 (support) and 6 (queue depth) of
+   the performance register, then enabled (bit 16) and failed (bit 17). */
 void ddr_trace_cache(enum DdrCacheEvent event, u64 detail)
 {
-    if (event == DdrCacheProbed)
+    switch (event) {
+    case DdrCacheProbed:
         cache_flags |= (u32)detail & 0xffff;
-    else if (event == DdrCacheEnabled)
+        break;
+    case DdrCacheEnabled:
         cache_flags |= 1u << 16;
-    else if (event == DdrCacheFailed)
+        break;
+    case DdrCacheFailed:
         cache_flags |= 1u << 17;
-    else {
+        break;
+    case DdrCacheFlushed:
         ++cache_flushes;
         cache_flush_us += detail;
+        if (detail > cache_flush_max_us)
+            cache_flush_max_us = detail;
+        break;
+    case DdrCacheFlushFailed:
+        ++cache_flush_failures;
+        break;
+    case DdrCacheLost:
+        ++cache_lost;
+        break;
     }
 }
 
@@ -383,7 +396,7 @@ void ddr_trace_power(enum DdrPowerEvent event, bool ok)
 void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
 {
     ctx->report_identifier = get_tmr_us();
-    ctx->gprs[0] = 0x444452323030001full;
+    ctx->gprs[0] = 0x4444523230300020ull;
     ctx->gprs[1] = checkpoint;
     ctx->gprs[2] = ((u64)reads << 32) | writes;
     ctx->gprs[3] = ((u64)reasserts << 32) | runtime_events;
@@ -420,7 +433,9 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
     ctx->pstate = map_attempts;
     ctx->far = ((u64)map_result << 32) | read_ahead_blocks;
     ctx->pc = ((u64)cache_flags << 32) | cache_flushes;
-    ctx->module_base = cache_flush_us;
+    ctx->module_base = (MIN(cache_flush_us, 0xffffffffffull) << 24) |
+        (MIN(cache_flush_max_us / 1000, 0xffu) << 16) |
+        (MIN(cache_flush_failures, 0xffu) << 8) | MIN(cache_lost, 0xffu);
     ctx->afsr0 = native_before >> 16;
     ctx->afsr1 = native_after >> 16;
     ctx->esr = (MIN(recovery_attempts, 0xffffu) << 16) | MIN(recovery_passed, 0xffffu);

@@ -16,6 +16,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 #include "emummc.h"
@@ -42,7 +43,6 @@ sdmmc_storage_t sd_storage;
 
 // init vars
 bool init_done = false;
-bool custom_driver = true;
 
 // FS funcs
 _sdmmc_accessor_gc sdmmc_accessor_gc;
@@ -113,6 +113,8 @@ static bool _ddr200_reassert(int mmc_id)
         return sdmmc_ddr200_profile_ready(&sd_storage) && !wait_for_native;
     if (!_ddr200_power_ready()) {
         sdmmc_reset_private_dma();
+        if (!sdmmc_get_sd_power_enabled())
+            sd_cache_power_lost();
         if (!boot_power_window_closed && !sdmmc_get_sd_power_enabled())
             return _ddr200_recover_boot_power();
 
@@ -378,16 +380,31 @@ sdmmc_accessor_t *sdmmc_accessor_get(int mmc_id)
 /* Thread whose SD read may skip the lock-time wait for a stream read. */
 static volatile uintptr_t stream_defer_thread;
 
+/* FS threads serialize on Horizon's storage mutexes. The watchdog thread
+   has no SDK thread state to take those, so every holder also takes this
+   lock, which is all the watchdog's idle cache flush takes. */
+static atomic_flag sd_io_lock = ATOMIC_FLAG_INIT;
+
+static void sd_io_acquire(void)
+{
+    while (atomic_flag_test_and_set_explicit(&sd_io_lock, memory_order_acquire))
+        svcSleepThread(100000);
+}
+
+static void sd_io_release(void)
+{
+    atomic_flag_clear_explicit(&sd_io_lock, memory_order_release);
+}
+
 void mutex_lock_handler(int mmc_id)
 {
+    (void)mmc_id;
     uintptr_t thread = (uintptr_t)armGetTls();
-    if (custom_driver) {
-        ddr_watchdog_phase(thread, DdrOpWaitSd);
-        lock_mutex(sd_mutex);
-    }
-
+    ddr_watchdog_phase(thread, DdrOpWaitSd);
+    lock_mutex(sd_mutex);
     ddr_watchdog_phase(thread, DdrOpWaitNand);
     lock_mutex(nand_mutex);
+    sd_io_acquire();
     ddr_watchdog_phase(thread, DdrOpRunning);
     /* A background stream read may still own SDMMC1. Only the SD read
        hook may defer this wait; it waits itself unless the data is ready. */
@@ -397,11 +414,11 @@ void mutex_lock_handler(int mmc_id)
 
 void mutex_unlock_handler(int mmc_id)
 {
+    (void)mmc_id;
     ddr_watchdog_phase((uintptr_t)armGetTls(), DdrOpUnlock);
+    sd_io_release();
     unlock_mutex(nand_mutex);
-
-    if (custom_driver)
-        unlock_mutex(sd_mutex);
+    unlock_mutex(sd_mutex);
 }
 
 
@@ -516,6 +533,8 @@ static uint64_t controller_open(int mmc_id)
             return _this->vtab->sdmmc_accessor_controller_open(_this);
 
         mutex_lock_handler(FS_SDMMC_EMMC);
+        if (sd_storage.ddr.ready && _ddr200_power_ready())
+            sd_cache_flush(&sd_storage);
         ++native_sd_transitions;
         sdmmc_reset_private_dma();
         _ddr200_close_boot_power_window();
@@ -532,6 +551,8 @@ static uint64_t controller_open(int mmc_id)
         mutex_lock_handler(FS_SDMMC_EMMC);
         --native_sd_transitions;
         native_sd_opened = !result;
+        /* Horizon's open resets the card, which turns its cache off. */
+        sd_cache_power_lost();
         if (sd_sdmmc.wake_pending) {
             ddr_trace_wake(WakeOpen, 0, result);
             ddr_trace_wake_host(&sd_sdmmc);
@@ -585,6 +606,8 @@ static uint64_t controller_close(int mmc_id)
                 sd_sdmmc.wake_commands = 0;
                 sd_sdmmc.wake_pending = true;
                 ddr_trace_wake(WakeSuspend, 0, 0);
+                if (_ddr200_power_ready() && sd_storage.ddr.ready)
+                    sd_cache_flush(&sd_storage);
                 bool standard = !sd_storage.ddr.capable ||
                     (_ddr200_power_ready() && sdmmc_ddr200_prepare_suspend(&sd_storage));
                 ddr_trace_power(DdrPowerHandback, standard);
@@ -606,6 +629,7 @@ static uint64_t controller_close(int mmc_id)
                 mutex_lock_handler(FS_SDMMC_EMMC);
                 --native_sd_transitions;
                 native_sd_opened = result != 0;
+                sd_cache_power_lost();
                 ddr_trace_stage(DdrNativeClose, result);
                 ddr_trace_power(DdrPowerClosed, !result);
                 ddr_trace_wake(WakeClose, 0, result);
@@ -705,16 +729,6 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
             }
             mutex_unlock_handler(mmc_id);
             return FS_READ_WRITE_ERROR;
-            bool read_ahead = false;
-            if (read_ahead || sdmmc_storage_read(&sd_storage, sector, num_sectors, buf))
-            {
-                ddr_trace_io(false);
-                mutex_unlock_handler(mmc_id);
-                return 0;
-            }
-
-            mutex_unlock_handler(mmc_id);
-            return FS_READ_WRITE_ERROR;
         }
 
         read_res = _this->vtab->read_write(_this, sector, num_sectors, buf, bufSize, 1);
@@ -724,61 +738,47 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
     fatal_abort(Fatal_ReadNoAccessor);
 }
 
-// FS write wrapper.
+/* Writes the card may hold in its cache become durable at the next idle
+   flush, but writes to the emuMMC NAND image are flushed before FS sees
+   them complete. */
 static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int num_sectors, void *buf, uint64_t bufSize)
 {
-    sdmmc_accessor_t *_this;
-    uint64_t write_res;
+    sdmmc_accessor_t *accessor = sdmmc_accessor_get(mmc_id);
+    if (!accessor)
+        fatal_abort(Fatal_WriteNoAccessor);
+    if (mmc_id != FS_SDMMC_EMMC && mmc_id != FS_SDMMC_SD)
+        return accessor->vtab->read_write(accessor, sector, num_sectors, buf, bufSize, 0);
 
-    _this = sdmmc_accessor_get(mmc_id);
-
-    if (_this != NULL)
-    {
-        if (mmc_id == FS_SDMMC_EMMC)
-        {
-            if (!_sdmmc_prepare_io(mmc_id, _this)) {
-                mutex_unlock_handler(mmc_id);
-                return FS_READ_WRITE_ERROR;
-            }
-            ddr_trace_stage(DdrWrite, mmc_id);
-
-            // Call hekates driver.
-            if (emummc_read_write_inner(buf, sector, num_sectors, true))
-            {
-                ddr_trace_io(true);
-                mutex_unlock_handler(mmc_id);
-                return 0;
-            }
-
-            mutex_unlock_handler(mmc_id);
-            return FS_READ_WRITE_ERROR;
-        }
-
-        if (mmc_id == FS_SDMMC_SD)
-        {
-            if (!_sdmmc_prepare_io(mmc_id, _this)) {
-                mutex_unlock_handler(mmc_id);
-                return FS_READ_WRITE_ERROR;
-            }
-            ddr_trace_stage(DdrWrite, mmc_id);
-
-            // Call hekates driver.
-            if (sdmmc_storage_write(&sd_storage, sector, num_sectors, buf))
-            {
-                ddr_trace_io(true);
-                mutex_unlock_handler(mmc_id);
-                return 0;
-            }
-
-            mutex_unlock_handler(mmc_id);
-            return FS_READ_WRITE_ERROR;
-        }
-
-        write_res = _this->vtab->read_write(_this, sector, num_sectors, buf, bufSize, 0);
-        return write_res;
+    bool nand = mmc_id == FS_SDMMC_EMMC;
+    bool ok = _sdmmc_prepare_io(mmc_id, accessor);
+    if (ok) {
+        ddr_trace_stage(DdrWrite, mmc_id);
+        sd_cache_prepare_write(&sd_storage, ddr_watchdog_running());
+        ok = nand ? emummc_read_write_inner(buf, sector, num_sectors, true) :
+            sdmmc_storage_write(&sd_storage, sector, num_sectors, buf);
+        /* A failed write may still have left data in the cache. */
+        sd_cache_wrote();
+        if (nand && !sd_cache_flush(&sd_storage))
+            ok = false;
+        if (ok)
+            ddr_trace_io(true);
     }
+    mutex_unlock_handler(mmc_id);
+    return ok ? 0 : FS_READ_WRITE_ERROR;
+}
 
-    fatal_abort(Fatal_WriteNoAccessor);
+/* Called by the watchdog thread every poll. */
+void emummc_flush_idle_cache(void)
+{
+    if (!sd_cache_idle_due(get_tmr_us()))
+        return;
+    sd_io_acquire();
+    if (!native_sd_transitions && !wait_for_native && sd_storage.ddr.ready &&
+        _ddr200_power_ready() && sd_cache_idle_due(get_tmr_us())) {
+        sdmmc_read_ahead_quiesce();
+        sd_cache_flush(&sd_storage);
+    }
+    sd_io_release();
 }
 
 uint64_t sdmmc_wrapper_controller_open(int mmc_id)

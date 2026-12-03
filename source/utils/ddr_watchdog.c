@@ -26,7 +26,8 @@ typedef struct {
 static op_slot_t slots[SlotCount];
 static _Alignas(16) u8 watchdog_stack[0x4000];
 static _Atomic(volatile const u32 *) button_input;
-
+static void (*poll_hook)(void);
+static _Atomic bool running;
 
 static u32 find_slot(uintptr_t thread)
 {
@@ -128,7 +129,7 @@ static void watchdog_entry(void *unused)
             snapshot_pending = false;
         }
         last_poll = now;
-
+        poll_hook();
 
         /* Volume buttons X6/X7 are active low. Arm after both are released. */
         u32 volume = *input & VOLUME_PINS;
@@ -148,16 +149,22 @@ static void watchdog_entry(void *unused)
     }
 }
 
-void ddr_watchdog_start(volatile const u32 *buttons)
+void ddr_watchdog_start(volatile const u32 *buttons, void (*poll)(void))
 {
     Handle thread;
+    poll_hook = poll;
     atomic_store_explicit(&button_input, buttons, memory_order_release);
     Result result = svcCreateThread(&thread, watchdog_entry, NULL, watchdog_stack + sizeof(watchdog_stack), 0x10, 3);
     if (!result) {
         result = svcStartThread(thread);
         svcCloseHandle(thread);
     }
-    (void)result;
+    running = !result;
+}
+
+bool ddr_watchdog_running(void)
+{
+    return running;
 }
 
 void ddr_watchdog_report(u64 *out)

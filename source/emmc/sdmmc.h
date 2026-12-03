@@ -115,7 +115,8 @@ extern bool sdmmc_memcpy_buf;
 int sdmmc_storage_end(sdmmc_storage_t *storage);
 int sdmmc_storage_read(sdmmc_storage_t *storage, u32 sector, u32 num_sectors, void *buf);
 int sdmmc_storage_write(sdmmc_storage_t *storage, u32 sector, u32 num_sectors, void *buf);
-u64 sdmmc_read_ahead_dma(const void *buf, u32 blocks);
+u64 sdmmc_private_dma(const void *buf, u64 bytes);
+u8 *sdmmc_ext_reg_buffer(void);
 void sdmmc_read_ahead_invalidate(u32 sector, u32 blocks);
 void sdmmc_reset_private_dma(void);
 int sdmmc_storage_init_mmc(sdmmc_storage_t *storage, sdmmc_t *sdmmc, u32 bus_width, u32 type);
@@ -125,14 +126,11 @@ int sdmmc_storage_init_gc(sdmmc_storage_t *storage, sdmmc_t *sdmmc);
 intptr_t sdmmc_calculate_dma_addr(sdmmc_accessor_t *_this, void *buf, unsigned int num_sectors);
 int sdmmc_calculate_dma_index(sdmmc_accessor_t *_this, void *buf, unsigned int num_sectors);
 int sdmmc_calculate_fitting_dma_index(sdmmc_accessor_t *_this, unsigned int num_sectors);
-char *sdmmc_borrow_dma(unsigned blocks, void *backup);
-void sdmmc_restore_dma(char *dma, const void *backup, size_t bytes);
-int sd_storage_ext_reg(sdmmc_storage_t *storage, bool write, u32 arg, void *dma);
+int sd_storage_ext_reg(sdmmc_storage_t *storage, bool write, u32 arg, void *buf);
 
-/* SD 6.0 card write cache (sd_cache.c). The caller owns both storage
-   mutexes for every call except sd_cache_idle_due. */
-void sd_cache_prepare_write(sdmmc_storage_t *storage);
-void sd_cache_wrote(sdmmc_storage_t *storage, bool durable);
+/* SD 6.0 card write cache (sd_cache.c). */
+void sd_cache_prepare_write(sdmmc_storage_t *storage, bool can_flush);
+void sd_cache_wrote(void);
 bool sd_cache_flush(sdmmc_storage_t *storage);
 void sd_cache_power_lost(void);
 bool sd_cache_idle_due(u64 now);

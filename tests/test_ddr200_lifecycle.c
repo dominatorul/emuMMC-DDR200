@@ -10,6 +10,7 @@ void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result)
 { (void)step; (void)detail; (void)result; }
 void ddr_trace_wake_host(const sdmmc_t *host) { (void)host; }
 void sdmmc_read_ahead_quiesce(void) {}
+void svcSleepThread(s64 ns) { (void)ns; assert(false); }
 
 static bool powered;
 static t210_sdmmc_t registers;
@@ -17,6 +18,8 @@ static sdmmc_accessor_t sd_accessor, nand_accessor;
 static unsigned locks, closed, opened, reasserted, handbacks;
 static unsigned unmapped, wake_started;
 static bool private_mapping, fail_handback, expect_snapshot;
+static unsigned flushes, power_losses;
+static bool idle_due;
 static jmp_buf snapshot;
 static char sd_lock, nand_lock;
 volatile emuMMC_ctx_t emuMMC_ctx = {.EMMC_Type = emuMMC_SD_Raw};
@@ -57,6 +60,18 @@ void sdmmc_reset_private_dma(void)
         ++unmapped;
     }
 }
+/* The card cache is flushed while the link still runs DDR200, before the
+   SDR104 handback, and forgotten once Horizon powers or resets the card. */
+bool sd_cache_flush(sdmmc_storage_t *card)
+{
+    assert(card == &sd_storage && powered && card->ddr.ready);
+    assert((registers.hostctl2 & 7) == UHS_DDR50_BUS_SPEED);
+    ++flushes;
+    idle_due = false;
+    return true;
+}
+void sd_cache_power_lost(void) { ++power_losses; }
+bool sd_cache_idle_due(u64 now) { (void)now; return idle_due; }
 FRESULT f_close(FIL *file) { (void)file; assert(false); return FR_INT_ERR; }
 FRESULT f_mount(FATFS *fs, const TCHAR *path, BYTE option)
 {
@@ -160,10 +175,17 @@ int main(void)
         private_mapping = true; /* Ordinary I/O before sleep. */
         assert(!controller_close(FS_SDMMC_SD) && closed == cycle - 1);
         assert(!controller_close(FS_SDMMC_EMMC) && closed == cycle && handbacks == cycle && unmapped == cycle);
+        assert(flushes == 2 * cycle - 1 && power_losses == 3 * cycle - 2);
         assert(!_ddr200_reassert(FS_SDMMC_EMMC) && !powered);
-        assert(!controller_open(FS_SDMMC_SD) && opened == cycle);
+        assert(!controller_open(FS_SDMMC_SD) && opened == cycle && power_losses == 3 * cycle);
+        /* No idle flush while Horizon still has to hand the card back. */
+        idle_due = true;
+        emummc_flush_idle_cache();
+        assert(flushes == 2 * cycle - 1);
         assert(_ddr200_reassert(FS_SDMMC_EMMC) && reasserted == cycle && wake_started == cycle);
         assert(_ddr200_reassert(FS_SDMMC_EMMC) && reasserted == cycle);
+        emummc_flush_idle_cache();
+        assert(flushes == 2 * cycle && !idle_due);
     }
 
     registers.hostctl2 = UHS_SDR104_BUS_SPEED;
@@ -174,5 +196,5 @@ int main(void)
         assert(false);
     }
     assert(!private_mapping && closed == 3 && unmapped == 4);
-    puts("Three paired suspend/wake cycles and a host-only wake passed in the lifecycle model");
+    puts("Three paired suspend/wake cycles, idle cache flushes and a host-only wake passed in the lifecycle model");
 }

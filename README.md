@@ -34,12 +34,23 @@ behind every Horizon read, so the card never waits for Horizon.
 - **Tested setup:** Samsung PRO Plus on HOS 21.2.0, Atmosphère 1.12.2 and
   Hekate 6.5.5.
 - **Supported HOS:** 1.0.0 to 23.5.0, from the mainline emuMMC FS tables.
-- **Cards:** the card must advertise DDR200. SanDisk cards need DLL sync,
-  which the Tegra X1 SD controller can't do, so they don't work.
+- **Cards:** see [SD cards](#sd-cards) below.
 - **Boot:** Hekate launches Atmosphère directly with `emummcforce=1`.
   Fusée isn't needed.
-- **Writes** are not sped up. The card needs about 2.7 ms to program each
-  write, and Horizon writes in pieces of about 32 KiB.
+
+## SD cards
+
+The card must support DDR200. Check the
+[Switchroot SD card guide](https://wiki.switchroot.org/wiki/sd-card-guide)
+before buying or installing: it lists which cards run DDR200 on the Switch.
+
+> [!WARNING]
+> This build runs DDR200 only. A card limited to SDR104 hangs at boot.
+> Keep a backup of your previous `emummc.kipm` so you can restore it from
+> a PC if the console doesn't boot.
+
+SanDisk cards need DLL sync, which the Tegra X1 SD controller can't do, so
+they don't run DDR200 on the Switch.
 
 ## Features
 
@@ -54,6 +65,11 @@ behind every Horizon read, so the card never waits for Horizon.
   driver recognises sequential readers (up to four at once, so metadata
   reads don't break a game's data stream) and keeps the next 2 MiB card
   read running while Horizon copies out the previous one.
+- **SD card write cache.** SD 6.0 cards (all A2 cards) can take writes
+  into their own RAM. The driver turns the cache on and flushes it after
+  every write to the emuMMC NAND image, 100–200 ms after the last SD
+  write, and before sleep. A hard power cut can lose SD writes from the
+  last 200 ms; emuMMC system and save data is always flushed first.
 - Sleep and wake support. The link is handed back at SDR104 before sleep
   and returned to DDR200 after wake.
 - A diagnostic trace. Hold **VOL+ and VOL−** for three seconds, then

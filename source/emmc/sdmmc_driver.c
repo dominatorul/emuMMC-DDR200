@@ -1097,8 +1097,7 @@ int sdmmc_stop_transmission(sdmmc_t *sdmmc, u32 *rsp)
 
 static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 {
-	if (!req->blksize || !req->num_sectors || !req->buf ||
-	    !_current_accessor || !_current_accessor->parent)
+	if (!req->blksize || !req->num_sectors || !req->buf)
 		return 0;
 
 	u32 blkcnt = req->num_sectors;
@@ -1113,11 +1112,14 @@ static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 			return 0;
 	}
 
-	u64 dma_address = 0;
-	if (sdmmc->id == SDMMC_1 && !req->is_write && req->blksize == 512)
-		dma_address = sdmmc_read_ahead_dma(req->buf, blkcnt);
+	/* Our own mapped buffers (stream window, extension register page)
+	   need no FS accessor. Everything else goes through FS's buffers. */
+	u64 dma_address = sdmmc->id == SDMMC_1 ?
+		sdmmc_private_dma(req->buf, (u64)blkcnt * req->blksize) : 0;
 	if (dma_address)
 		sdmmc_memcpy_buf = false;
+	else if (!_current_accessor || !_current_accessor->parent)
+		return 0;
 	else
 		dma_address = (u64)sdmmc_calculate_dma_addr(_current_accessor, req->buf,
 			(blkcnt * req->blksize + 511) / 512);
@@ -1795,7 +1797,9 @@ int sdmmc_execute_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *b
 			ddr_trace_io_error(sdmmc, cmd->cmd, req->num_sectors);
 		return 0;
 	}
-	bool sample = sd_data && req->blksize == 512;
+	/* Card cache register commands are not storage I/O. */
+	bool sample = sd_data && req->blksize == 512 &&
+		cmd->cmd != SD_READ_EXTR_SINGLE && cmd->cmd != SD_WRITE_EXTR_SINGLE;
 	u64 started = sample ? get_tmr_us() : 0;
 	u64 dma_us = 0;
 

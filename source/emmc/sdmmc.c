@@ -35,7 +35,6 @@
 
 sdmmc_accessor_t *_current_accessor = NULL;
 bool sdmmc_memcpy_buf = false;
-extern bool custom_driver;
 
 static inline u32 unstuff_bits(u32 *resp, u32 start, u32 size)
 {
@@ -473,114 +472,16 @@ static int _sdmmc_storage_readwrite(sdmmc_storage_t *storage, u32 sector, u32 nu
 	return 1;
 }
 
-extern _sdmmc_accessor_sd sdmmc_accessor_sd;
-extern _sdmmc_accessor_nand sdmmc_accessor_nand;
 int sdmmc_storage_read(sdmmc_storage_t *storage, u32 sector, u32 num_sectors, void *buf)
 {
-	if (!custom_driver)
-	{
-		sdmmc_accessor_t *accessor_sd = sdmmc_accessor_sd();
-		sdmmc_accessor_t *accessor_nand = sdmmc_accessor_nand();
-
-		if (sdmmc_calculate_dma_addr(accessor_sd, buf, num_sectors))
-		{
-			return !accessor_sd->vtab->read_write(accessor_sd, sector, num_sectors, buf, num_sectors * 512, 1);
-		}
-		else
-		{
-			if (sdmmc_calculate_dma_addr(accessor_nand, buf, num_sectors))
-			{
-				// buf is on the nand dma buffer
-				int original_dma_idx = sdmmc_calculate_dma_index(accessor_nand, buf, num_sectors);
-				sdmmc_dma_buffer_t *original_dma_buffer = &accessor_nand->parent->dmaBuffers[original_dma_idx];
-
-				// Next entry
-				int dma_idx = sdmmc_calculate_fitting_dma_index(accessor_sd, num_sectors) + 1;
-
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer = original_dma_buffer->device_addr_buffer;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_masked = original_dma_buffer->device_addr_buffer_masked;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_size = original_dma_buffer->device_addr_buffer_size;
-
-				u64 res = accessor_sd->vtab->read_write(accessor_sd, sector, num_sectors, buf, num_sectors * 512, 1);
-
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer = 0;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_masked = 0;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_size = 0;
-
-				return !res;
-			}
-			else
-			{
-				// buf is on a heap
-				int dma_idx = sdmmc_calculate_fitting_dma_index(accessor_sd, num_sectors);
-				void *dma_buf = &accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer[0];
-
-				u64 res = accessor_sd->vtab->read_write(accessor_sd, sector, num_sectors, dma_buf, num_sectors * 512, 1);
-				memcpy(buf, dma_buf, num_sectors * 512);
-
-				return !res;
-			}
-		}
-	}
-	else
-	{
-		return _sdmmc_storage_readwrite(storage, sector, num_sectors, buf, 0);
-	}
+	return _sdmmc_storage_readwrite(storage, sector, num_sectors, buf, 0);
 }
 
 int sdmmc_storage_write(sdmmc_storage_t *storage, u32 sector, u32 num_sectors, void *buf)
 {
 	if (storage->sdmmc->id == SDMMC_1)
 		sdmmc_read_ahead_invalidate(sector, num_sectors);
-	if (!custom_driver)
-	{
-		sdmmc_accessor_t *accessor_sd = sdmmc_accessor_sd();
-		sdmmc_accessor_t *accessor_nand = sdmmc_accessor_nand();
-
-		if (sdmmc_calculate_dma_addr(accessor_sd, buf, num_sectors))
-		{
-			return !accessor_sd->vtab->read_write(accessor_sd, sector, num_sectors, buf, num_sectors * 512, 0);
-		}
-		else
-		{
-			if (sdmmc_calculate_dma_addr(accessor_nand, buf, num_sectors))
-			{
-				// buf is on the nand dma buffer
-				int original_dma_idx = sdmmc_calculate_dma_index(accessor_nand, buf, num_sectors);
-				sdmmc_dma_buffer_t *original_dma_buffer = &accessor_nand->parent->dmaBuffers[original_dma_idx];
-
-				// Next entry
-				int dma_idx = sdmmc_calculate_fitting_dma_index(accessor_sd, num_sectors) + 1;
-
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer = original_dma_buffer->device_addr_buffer;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_masked = original_dma_buffer->device_addr_buffer_masked;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_size = original_dma_buffer->device_addr_buffer_size;
-
-				u64 res = accessor_sd->vtab->read_write(accessor_sd, sector, num_sectors, buf, num_sectors * 512, 0);
-
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer = 0;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_masked = 0;
-				accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer_size = 0;
-
-				return !res;
-			}
-			else
-			{
-				// buf is on a heap
-				int dma_idx = sdmmc_calculate_fitting_dma_index(accessor_sd, num_sectors);
-				void *dma_buf = &accessor_sd->parent->dmaBuffers[dma_idx].device_addr_buffer[0];
-
-				memcpy(dma_buf, buf, num_sectors * 512);
-				u64 res = accessor_sd->vtab->read_write(accessor_sd, sector, num_sectors, dma_buf, num_sectors * 512, 0);
-
-				return !res;
-			}
-		}
-	}
-	else
-	{
-		return _sdmmc_storage_readwrite(storage, sector, num_sectors, buf, 1);
-	}
+	return _sdmmc_storage_readwrite(storage, sector, num_sectors, buf, 1);
 }
 
 /*
@@ -1114,13 +1015,13 @@ static void _sd_storage_parse_scr(sdmmc_storage_t *storage)
 
 /* SD 6.0 extension registers. CMD48 reads and CMD49 writes one 512-byte
    block; the argument holds the function, page, offset and length. */
-int sd_storage_ext_reg(sdmmc_storage_t *storage, bool write, u32 arg, void *dma)
+int sd_storage_ext_reg(sdmmc_storage_t *storage, bool write, u32 arg, void *buf)
 {
 	sdmmc_t *host = storage->sdmmc;
 	sdmmc_cmd_t cmd;
 	sdmmc_init_cmd(&cmd, write ? SD_WRITE_EXTR_SINGLE : SD_READ_EXTR_SINGLE, arg, SDMMC_RSP_TYPE_1, 0);
 	sdmmc_req_t req = {
-		.buf = dma, .num_sectors = 1, .blksize = 512,
+		.buf = buf, .num_sectors = 1, .blksize = 512,
 		.is_write = write, .is_multi_block = 0, .auto_command = SdmmcAutoNone,
 	};
 	u32 done = 0, rsp = 0;
@@ -1436,6 +1337,7 @@ static bool _sdmmc_storage_get_low_voltage_support(u32 bus_width, u32 type)
 int sdmmc_storage_init_sd(sdmmc_storage_t *storage, sdmmc_t *sdmmc, u32 bus_width, u32 type)
 {
 	ddr_trace_stage(DdrInit, 0);
+	sd_cache_power_lost();
 	u8 buf[512];
 	int is_version_1 = 0;
 

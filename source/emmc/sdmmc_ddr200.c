@@ -23,7 +23,7 @@ static void exclude_tap(u32 used[4], unsigned tap)
 
 /* The caller owns both storage mutexes. A probe can temporarily use an FS
    DMA window as long as its complete contents are saved and restored. */
-char *sdmmc_borrow_dma(unsigned blocks, void *backup)
+static char *borrow_dma(unsigned blocks, void *backup)
 {
     if (!_current_accessor || !_current_accessor->parent)
         return NULL;
@@ -38,7 +38,7 @@ char *sdmmc_borrow_dma(unsigned blocks, void *backup)
     return pool->device_addr_buffer;
 }
 
-void sdmmc_restore_dma(char *dma, const void *backup, size_t bytes)
+static void restore_dma(char *dma, const void *backup, size_t bytes)
 {
     memcpy(dma, backup, bytes);
     armDCacheFlush(dma, bytes);
@@ -90,7 +90,7 @@ static bool verify_tap(sdmmc_storage_t *storage, ddr_eye_t eye, u32 sector, unsi
     if (neighbor < 0)
         return false;
 
-    char *dma = sdmmc_borrow_dma(DdrVerifyBlocks, verify_backup);
+    char *dma = borrow_dma(DdrVerifyBlocks, verify_backup);
     if (!dma)
         return false;
     sector = MIN(sector, storage->sec_cnt - DdrVerifyBlocks);
@@ -101,7 +101,7 @@ static bool verify_tap(sdmmc_storage_t *storage, ddr_eye_t eye, u32 sector, unsi
         exclude_tap(used, neighbor);
         ok = probe_read(storage, dma, sector, neighbor, &second) && first == second;
     }
-    sdmmc_restore_dma(dma, verify_backup, sizeof(verify_backup));
+    restore_dma(dma, verify_backup, sizeof(verify_backup));
     if (ok) {
         sdmmc_set_ddr200_tap(storage->sdmmc, tap);
         ok = tap_readback(storage->sdmmc) == tap;
@@ -118,7 +118,7 @@ static unsigned verify_full_rate(sdmmc_storage_t *storage, const ddr_history_t *
     enum { MaxProbes = 6 };
     ddr_policy_t *policy = &storage->ddr;
     sdmmc_t *host = storage->sdmmc;
-    char *dma = sdmmc_borrow_dma(DdrVerifyBlocks, verify_backup);
+    char *dma = borrow_dma(DdrVerifyBlocks, verify_backup);
     if (!dma || !storage->has_sector_access || storage->sec_cnt < DdrVerifyBlocks) {
         policy->tune_failure = DdrDropScratch;
         return SDMMC_INVALID_TAP;
@@ -181,7 +181,7 @@ static unsigned verify_full_rate(sdmmc_storage_t *storage, const ddr_history_t *
         taps[good] = tap;
         guarded[good++] = guarded_tap;
     }
-    sdmmc_restore_dma(dma, verify_backup, sizeof(verify_backup));
+    restore_dma(dma, verify_backup, sizeof(verify_backup));
     if (applied == SDMMC_INVALID_TAP && policy->rate == DdrRateFull && policy->tune_failure != DdrDropDeadline) {
         applied = relaxed;
         partner = relaxed_partner;
@@ -515,7 +515,7 @@ bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage)
     ddr_policy_t *policy = &storage->ddr;
     sdmmc_t *host = storage->sdmmc;
     u8 backup[512], status[64];
-    char *dma = sdmmc_borrow_dma(1, backup);
+    char *dma = borrow_dma(1, backup);
     if (!dma)
         return false;
     /* Horizon owns the SD address space during the handoff. Use its
@@ -563,7 +563,7 @@ bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage)
     }
     if (!ok && standard && !want_ddr && policy->rate == DdrRateSdr104)
         ok = set_sdr104(storage, status);
-    sdmmc_restore_dma(dma, backup, sizeof(backup));
+    restore_dma(dma, backup, sizeof(backup));
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_ENABLE);
     host->deadline_us = old;
     host->handoff_sdma = previous_sdma;
@@ -588,7 +588,7 @@ bool sdmmc_ddr200_prepare_suspend(sdmmc_storage_t *storage)
         return false;
 
     u8 backup[512], status[64];
-    char *dma = sdmmc_borrow_dma(1, backup);
+    char *dma = borrow_dma(1, backup);
     if (!dma)
         return false;
     sdmmc_t *host = storage->sdmmc;
@@ -599,7 +599,7 @@ bool sdmmc_ddr200_prepare_suspend(sdmmc_storage_t *storage)
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_DISABLE);
     bool ok = sdmmc_storage_wait_ready(storage, get_tmr_us() + 50000) &&
         set_sdr104(storage, status);
-    sdmmc_restore_dma(dma, backup, sizeof(backup));
+    restore_dma(dma, backup, sizeof(backup));
     sdmmc_card_clock_powersave(host, powersave);
     host->deadline_us = old;
     host->handoff_sdma = previous_sdma;
@@ -625,7 +625,7 @@ static bool recover_io(sdmmc_storage_t *storage, u32 sector, bool degrade, const
     if (!policy->ready || rate < DdrRateReduced)
         return false;
     u8 backup[512], status[64];
-    char *dma = sdmmc_borrow_dma(1, backup);
+    char *dma = borrow_dma(1, backup);
     if (!dma)
         return false;
 
@@ -647,7 +647,7 @@ static bool recover_io(sdmmc_storage_t *storage, u32 sector, bool degrade, const
     if (ok)
         ddr_trace_read_recovery(host, true);
     policy->blocks = policy->busy_us = 0;
-    sdmmc_restore_dma(dma, backup, sizeof(backup));
+    restore_dma(dma, backup, sizeof(backup));
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_ENABLE);
     host->deadline_us = old;
     return ok;
@@ -678,7 +678,7 @@ bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing)
     if (!ddr_should_upgrade(policy, now))
         return true;
     u8 backup[512], status[64];
-    char *dma = sdmmc_borrow_dma(1, backup);
+    char *dma = borrow_dma(1, backup);
     if (!dma)
         return true;
 
@@ -698,7 +698,7 @@ bool sdmmc_ddr200_before_io(sdmmc_storage_t *storage, u32 sector, bool writing)
     }
     ddr_trace_ladder(policy->rate, policy->ready, policy->unstable, policy->upgrades);
     policy->blocks = policy->busy_us = 0;
-    sdmmc_restore_dma(dma, backup, sizeof(backup));
+    restore_dma(dma, backup, sizeof(backup));
     sdmmc_card_clock_powersave(host, SDMMC_POWER_SAVE_ENABLE);
     host->deadline_us = old;
     return policy->ready;

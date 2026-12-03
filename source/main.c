@@ -435,5 +435,5 @@ void __init()
 
     clock_enable_i2c5();
     i2c_init();
-    ddr_watchdog_start(gpio_input_register(GPIO_PORT_X));
+    ddr_watchdog_start(gpio_input_register(GPIO_PORT_X), emummc_flush_idle_cache);
 }

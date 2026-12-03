@@ -88,6 +88,21 @@ def print_performance(data):
               f'{fs_elapsed / 1e6:.3f}s including lock wait and recovery')
 
 
+def print_write_cache(data):
+    flushes, flags = struct.unpack_from('<II', data, 0x110)
+    word, = struct.unpack_from('<Q', data, 0x118)
+    lost, failures, max_ms, total_us = word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF, word >> 24
+    if not flags & 0xFFFF and not flags >> 16:
+        print('SD write cache: not offered by the card (or never probed)')
+        return
+    state = 'enabled' if flags & 0x10000 else 'failed to enable' if flags & 0x20000 else 'off'
+    print(f'SD write cache: {state}, support byte {flags & 0xFF:#04x}, '
+          f'queue depth byte {(flags >> 8) & 0xFF}')
+    average = f', average {total_us / flushes / 1000:.2f} ms, longest {max_ms} ms' if flushes else ''
+    print(f'  {flushes} flushes{average}; {failures} failed flushes, '
+          f'{lost} power losses with unflushed data')
+
+
 def print_sweeps(data, sweeps, full_khz, trace_version):
     history = SWEEP_HISTORY.unpack_from(data, SWEEP_OFFSET)
     taps = data[LEGACY_SWEEP_OFFSET:LEGACY_SWEEP_OFFSET + len(history)] if trace_version >= 14 else None
@@ -317,7 +332,7 @@ def print_policy_trace(data, gprs):
     if matrix_capacity not in (0, 40):
         raise ValueError('invalid DDR200 trace capacity')
     calibration = gprs[4] >> 32
-    if version in (26, 28, 29, 30, 31) and not matrix_capacity and calibration & 0x80 and \
+    if version in (26, 28, 29, 30, 31, 32) and not matrix_capacity and calibration & 0x80 and \
             (calibration & 0x7F) <= ((calibration >> 8) & 0x7F):
         left, right = calibration & 0x7F, (calibration >> 8) & 0x7F
         # A calibration entry starts from a five- to seven-tap runtime eye.
@@ -428,6 +443,8 @@ def print_policy_trace(data, gprs):
             source = 'last unsupported write' if flags & 0x200 else 'last write'
             print(f'  {source}: host version field {flags & 0x3F}, card support {bool(flags & 0x40)}, '
                   f'host v4 mode {bool(flags & 0x80)}, disabled after failure {bool(flags & 0x100)}')
+        elif perf_version >= 32:
+            print_write_cache(data)
         elif 21 <= perf_version <= 28:
             flags = (state >> 24) & 0xFF
             print(f'Auto CMD23 completed {gprs[5] >> 48} reads, host version field {flags & 0x3F}, '
@@ -435,14 +452,14 @@ def print_policy_trace(data, gprs):
     dma_capacity = 23 if perf_version >= 24 else len(DMA_SAMPLES) + 2 if perf_version >= 22 else 0
     if dma_capacity:
         print_dma_comparison(data, 0x150 + (48 - dma_capacity) * 16, perf_version)
-    if perf_version in (28, 29, 30, 31):
+    if perf_version in (28, 29, 30, 31, 32):
         print_stream_trace(data, gprs, 0x150 + (48 - dma_capacity) * 16)
     elif perf_version >= 24:
         print_batch_trace(data, 0x150 + (48 - dma_capacity) * 16)
     if perf_version >= 25:
         print_lifecycle(data, 0x150 + (48 - dma_capacity) * 16)
     runtime_capacity = 48 - matrix_capacity - dma_capacity
-    if perf_version in (26, 28, 29, 30, 31):
+    if perf_version in (26, 28, 29, 30, 31, 32):
         runtime_capacity -= 22
         if perf_version == 26:
             print_wake(data, gprs, 0x150 + runtime_capacity * 16)
@@ -494,7 +511,7 @@ def decode(path):
     magic, reason, title = struct.unpack_from('<IIQ', data)
     gprs = struct.unpack_from('<32Q', data, 0x10)
     trace_version = gprs[0] & 0xFF
-    if magic != 0x32454641 or gprs[0] >> 8 != 0x44445232303000 or not 6 <= trace_version <= 31:
+    if magic != 0x32454641 or gprs[0] >> 8 != 0x44445232303000 or not 6 <= trace_version <= 32:
         raise ValueError(f'{path} does not contain an emuMMC DDR200 trace')
     if trace_version >= 9 and len(data) < PERF_OFFSET:
         raise ValueError(f'{path} is too short for a GPIO trace')

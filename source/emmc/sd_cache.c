@@ -1,19 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* SD 6.0 card write cache.
  *
- * Without the cache, an A2 card programs flash before it finishes each
- * write, about 2.7 ms for every 32 KiB piece Horizon writes. With the cache
- * enabled the card accepts writes into its RAM and programs them in large
- * batches. Cached data survives only while the card has power, so it is
- * flushed:
- *   - right after every write to the emuMMC system partition,
- *   - once writes have been idle for CacheIdleUs (from the watchdog thread),
- *   - before sleep and shutdown (controller close).
+ * Without the cache, the card programs flash before it finishes each write,
+ * about 2.7 ms for every 32 KiB piece Horizon writes. With the cache on, the
+ * card takes writes into its RAM and programs them in larger batches.
+ * Cached data lives only while the card has power, so it is flushed:
+ *   - after every write to the emuMMC NAND image, before FS sees success,
+ *   - once SD writes have been idle for CacheIdleUs (watchdog thread),
+ *   - before sleep and shutdown (eMMC controller close).
  *
- * The registers follow the SD 6.0 extension register layout, as parsed by
- * Linux (drivers/mmc/core/sd.c). Any failure turns the cache off for the
- * rest of the boot and leaves writes uncached.
+ * Register layout as in Linux drivers/mmc/core/sd.c: general information at
+ * function 0, page 0; the performance enhancement extension (SFC 2) points
+ * at a register block with cache support in byte 4 bit 0, Cache Enable at
+ * offset 260 and Flush Cache at offset 261.
+ *
+ * Every call except sd_cache_idle_due needs the SD I/O lock.
  */
+#include <stdatomic.h>
 #include <string.h>
 #include "sdmmc.h"
 #include "sd.h"
@@ -22,17 +25,20 @@
 
 enum {
     CacheIdleUs = 100000,
-    CacheFlushTimeoutUs = 1000000,
+    CacheBudgetUs = 1000000,
+    PerfCacheSupport = 4,
+    PerfQueueDepth = 6,
     PerfCacheEnable = 260,
     PerfCacheFlush = 261,
+    SfcPerformance = 2,
 };
 
 static struct {
-    bool probed, supported, enabled, failed;
+    bool probed, supported, enabled;
     u8 fno, page;
     u16 offset;
-    _Atomic bool dirty;
-    _Atomic u64 last_write;
+    /* 0 when clean, else when the idle flush is due. */
+    _Atomic u64 flush_at;
 } cache;
 
 static u32 ext_arg(u8 fno, u8 page, u16 offset, u16 len)
@@ -41,132 +47,136 @@ static u32 ext_arg(u8 fno, u8 page, u16 offset, u16 len)
     return (u32)fno << 27 | (u32)page << 18 | (u32)offset << 9 | (u32)(len - 1);
 }
 
-static void disable(void)
+static u64 begin_budget(sdmmc_t *host)
 {
-    cache.failed = true;
-    cache.supported = false;
-    ddr_trace_cache(DdrCacheFailed, 0);
+    u64 old = host->deadline_us;
+    host->deadline_us = get_tmr_us() + CacheBudgetUs;
+    if (old)
+        host->deadline_us = MIN(old, host->deadline_us);
+    return old;
 }
 
-/* Read the general information page and find the performance enhancement
-   extension. Returns true when the card offers a cache. */
-static bool probe(sdmmc_storage_t *storage, u8 *dma)
+static u16 le16(const u8 *p) { return p[0] | p[1] << 8; }
+
+/* Find the performance extension. True when the card offers a cache. */
+static bool probe(sdmmc_storage_t *storage, u8 *buf)
 {
-    cache.probed = true;
-    if (!storage->scr.sda_spec4 || !(storage->scr.cmds & SD_SCR_CMD48_SUPPORT))
+    if (!storage->scr.sda_spec4 || !(storage->scr.cmds & SD_SCR_CMD48_SUPPORT) ||
+        !sd_storage_ext_reg(storage, false, ext_arg(0, 0, 0, 512), buf))
         return false;
-    if (!sd_storage_ext_reg(storage, false, ext_arg(0, 0, 0, 512), dma))
+    unsigned length = le16(buf + 2), count = buf[4], next = 16;
+    if (le16(buf) != 0 || length > 512)
         return false;
-    u16 len = dma[2] | dma[3] << 8;
-    unsigned count = dma[4], next = 16;
-    if ((dma[0] & 0xf) != 0 || len > 512)
-        return false;
-    for (unsigned i = 0; i < count && next <= 512 - 48; ++i) {
-        unsigned ext = next;
-        u16 sfc = dma[ext] | dma[ext + 1] << 8;
-        next = dma[ext + 40] | dma[ext + 41] << 8;
-        if (sfc != 2 || dma[ext + 42] != 1)
+    for (unsigned i = 0; i < count && next >= 16 && next + 48 <= length; ++i) {
+        const u8 *ext = buf + next;
+        next = le16(ext + 40);
+        if (le16(ext) != SfcPerformance || ext[42] != 1)
             continue;
-        u32 reg = dma[ext + 44] | dma[ext + 45] << 8 | dma[ext + 46] << 16 | (u32)dma[ext + 47] << 24;
+        u32 reg = ext[44] | ext[45] << 8 | ext[46] << 16 | (u32)ext[47] << 24;
         cache.offset = reg & 0x1ff;
         cache.page = (reg >> 9) & 0xff;
         cache.fno = (reg >> 18) & 0xf;
-        if (!sd_storage_ext_reg(storage, false, ext_arg(cache.fno, cache.page, cache.offset, 512), dma))
+        if (cache.offset + PerfCacheFlush >= 512 ||
+            !sd_storage_ext_reg(storage, false, ext_arg(cache.fno, cache.page, cache.offset, 8), buf))
             return false;
-        ddr_trace_cache(DdrCacheProbed, dma[4] | dma[6] << 8);
-        return (dma[4] & 1) != 0;
+        ddr_trace_cache(DdrCacheProbed, buf[PerfCacheSupport] | buf[PerfQueueDepth] << 8);
+        return buf[PerfCacheSupport] & 1;
     }
     return false;
 }
 
-static bool write_bit(sdmmc_storage_t *storage, u8 *dma, u16 field)
+static bool write_bit(sdmmc_storage_t *storage, u8 *buf, u16 field)
 {
-    memset(dma, 0, 512);
-    dma[0] = 1;
+    memset(buf, 0, 512);
+    buf[0] = 1;
     return sd_storage_ext_reg(storage, true,
-        ext_arg(cache.fno, cache.page, cache.offset + field, 1), dma);
+        ext_arg(cache.fno, cache.page, cache.offset + field, 1), buf);
 }
 
-static bool read_bit(sdmmc_storage_t *storage, u8 *dma, u16 field, bool *set)
+static bool read_bit(sdmmc_storage_t *storage, u8 *buf, u16 field, bool *set)
 {
     if (!sd_storage_ext_reg(storage, false,
-        ext_arg(cache.fno, cache.page, cache.offset + field, 1), dma))
+            ext_arg(cache.fno, cache.page, cache.offset + field, 1), buf))
         return false;
-    *set = dma[0] & 1;
+    *set = buf[0] & 1;
     return true;
 }
 
-void sd_cache_prepare_write(sdmmc_storage_t *storage)
+/* can_flush: something will flush idle data (the watchdog thread runs). */
+void sd_cache_prepare_write(sdmmc_storage_t *storage, bool can_flush)
 {
-    if (cache.enabled || cache.failed || (cache.probed && !cache.supported) ||
-        storage->sdmmc->id != SDMMC_1 || !storage->ddr.ready)
+    if (!can_flush || cache.enabled || (cache.probed && !cache.supported) ||
+        !storage->ddr.ready)
         return;
-    u8 backup[512];
-    u8 *dma = (u8 *)sdmmc_borrow_dma(1, backup);
-    if (!dma)
+    u8 *buf = sdmmc_ext_reg_buffer();
+    if (!buf)
         return;
-    if (!cache.probed)
-        cache.supported = probe(storage, dma);
-    bool on = false;
+    u64 old = begin_budget(storage->sdmmc);
+    if (!cache.probed) {
+        cache.supported = probe(storage, buf);
+        cache.probed = true;
+    }
     if (cache.supported) {
-        if (write_bit(storage, dma, PerfCacheEnable) && read_bit(storage, dma, PerfCacheEnable, &on) && on) {
-            cache.enabled = true;
+        /* Once the enable command is sent the card may have the cache on,
+           so only a readback of 0 counts as off. */
+        bool on = true;
+        bool sent = write_bit(storage, buf, PerfCacheEnable);
+        bool known = read_bit(storage, buf, PerfCacheEnable, &on);
+        cache.enabled = on;
+        if (sent && known && on) {
             ddr_trace_cache(DdrCacheEnabled, 0);
         } else {
-            disable();
+            /* Don't try again until the next power cycle. */
+            cache.supported = false;
+            ddr_trace_cache(DdrCacheFailed, 0);
         }
     }
-    sdmmc_restore_dma((char *)dma, backup, sizeof(backup));
+    storage->sdmmc->deadline_us = old;
 }
 
 bool sd_cache_flush(sdmmc_storage_t *storage)
 {
-    if (!cache.dirty)
+    if (!atomic_load(&cache.flush_at))
         return true;
-    cache.dirty = false;
-    if (!cache.enabled)
-        return true;
-    u8 backup[512];
-    u8 *dma = (u8 *)sdmmc_borrow_dma(1, backup);
-    if (!dma) {
-        cache.dirty = true;
-        return false;
-    }
+    u8 *buf = sdmmc_ext_reg_buffer();
     u64 start = get_tmr_us();
-    bool ok = write_bit(storage, dma, PerfCacheFlush), pending = true;
-    /* The card clears the flush bit once its cache is on flash. */
-    while (ok && pending && get_tmr_us() - start < CacheFlushTimeoutUs)
-        ok = read_bit(storage, dma, PerfCacheFlush, &pending);
-    sdmmc_restore_dma((char *)dma, backup, sizeof(backup));
+    sdmmc_t *host = storage->sdmmc;
+    u64 old = begin_budget(host);
+    /* The write ends when the card releases busy. The card clears the
+       bit once its cache is on flash. */
+    bool pending = true;
+    bool ok = buf && write_bit(storage, buf, PerfCacheFlush);
+    while (ok && pending && get_tmr_us() < host->deadline_us)
+        ok = read_bit(storage, buf, PerfCacheFlush, &pending);
+    host->deadline_us = old;
     if (ok && !pending) {
+        atomic_store(&cache.flush_at, 0);
         ddr_trace_cache(DdrCacheFlushed, get_tmr_us() - start);
         return true;
     }
-    cache.dirty = true;
-    cache.enabled = false;
-    disable();
+    /* Keep the data marked dirty and try again after another idle period. */
+    atomic_store(&cache.flush_at, get_tmr_us() + CacheIdleUs);
+    ddr_trace_cache(DdrCacheFlushFailed, 0);
     return false;
 }
 
-void sd_cache_wrote(sdmmc_storage_t *storage, bool durable)
+void sd_cache_wrote(void)
 {
-    if (!cache.enabled)
-        return;
-    cache.last_write = get_tmr_us();
-    cache.dirty = true;
-    if (durable)
-        sd_cache_flush(storage);
+    if (cache.enabled)
+        atomic_store(&cache.flush_at, get_tmr_us() + CacheIdleUs);
 }
 
-/* Power off clears the card's cache enable. The next write enables it
-   again. */
+/* Power off and card reinitialization (CMD0) clear Cache Enable. */
 void sd_cache_power_lost(void)
 {
+    if (atomic_exchange(&cache.flush_at, 0))
+        ddr_trace_cache(DdrCacheLost, 0);
     cache.enabled = false;
-    cache.dirty = false;
+    cache.probed = false;
 }
 
 bool sd_cache_idle_due(u64 now)
 {
-    return cache.dirty && now - cache.last_write >= CacheIdleUs;
+    u64 due = atomic_load_explicit(&cache.flush_at, memory_order_relaxed);
+    return due && now >= due;
 }
