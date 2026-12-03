@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include "../source/emmc/sdmmc_read_ahead.c"
 
-enum { Sectors = 65536 };
+enum { Sectors = 1u << 20 };
 static u64 time_us = 10;
 static bool issue_fails, finish_fails, before_io_ok = true;
 static unsigned issued, finished, plain_reads, plain_blocks;
@@ -228,13 +228,28 @@ int main(void)
     fs_read(8192, 1024);  /* must see the new data */
     fs_read(9216, 1024);
 
-    /* No fill starts while writes are recent; reads go to the card. */
+    /* A write far from every reader does not pause fills. */
+    stream_reset();
+    time_us += StreamWriteQuietUs;
+    for (u32 s = 70000; s < 70000 + 4096; s += 1024) fs_read(s, 1024);
+    sdmmc_read_ahead_invalidate(Sectors - 4096, 8);
+    unsigned issued_far = issued;
+    for (u32 s = 70000 + 4096; s < 70000 + 8192; s += 1024) fs_read(s, 1024);
+    assert(issued > issued_far);
+
+    /* A write near a reader pauses fills while writes are recent; reads
+       go to the card. */
+    stream_reset();
+    time_us += StreamWriteQuietUs;
+    for (u32 s = 80000; s < 80000 + 4096; s += 1024) fs_read(s, 1024);
+    sdmmc_read_ahead_quiesce();
+    sdmmc_read_ahead_invalidate(80000 + 8192, 8);
     unsigned issued_writing = issued;
     before = plain_reads;
-    for (u32 s = 50000; s < 50000 + 8192; s += 1024) fs_read(s, 1024);
+    for (u32 s = 90000; s < 90000 + 8192; s += 1024) fs_read(s, 1024);
     assert(issued == issued_writing && plain_reads == before + 8 && !pending);
     time_us += StreamWriteQuietUs;
-    for (u32 s = 60000; s < 60000 + 8192; s += 1024) fs_read(s, 1024);
+    for (u32 s = 100000; s < 100000 + 8192; s += 1024) fs_read(s, 1024);
     assert(issued > issued_writing);
 
     /* Unaligned sequential sizes straddle both halves. */

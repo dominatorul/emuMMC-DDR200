@@ -182,13 +182,14 @@ enum {
     StreamSmallRunIn = 1024 * 1024 / 512,
     StreamFailureLimit = 8,
     StreamPauseUs = 2000000,
-    /* No fill starts until SD writes have been quiet this long. FS reads
-       around its small writes look sequential, and every write would wait
-       for the fill and then discard it: 4 KiB writes ran a third slower
-       than stock, with 240 MiB of fills unused in a minute of writing.
-       Writes are the bottleneck of mixed work such as installs, so a few
-       reads without prefetch cost less than one wait per write. */
+    /* No fill starts until writes near a reader have been quiet this long.
+       FS reads around its small writes look sequential, and every write
+       would wait for the fill and then discard it: 4 KiB writes ran a
+       third slower than stock, with 240 MiB of fills unused in a minute of
+       writing. Pausing for every write cost 5% of read speed, because
+       Horizon writes elsewhere on the card in the background. */
     StreamWriteQuietUs = 250000,
+    StreamWriteNearBlocks = 64 * 1024 * 1024 / 512,
     StreamOverlap = 32 * 1024 / 512,
 };
 _Static_assert(StreamHalfBlocks * 512 <= SdmmcAdmaBytes, "one fill is one ADMA2 chain");
@@ -267,7 +268,13 @@ static void stream_reset(void)
 /* Called for every SD write. */
 static void stream_invalidate(u32 sector, u32 blocks)
 {
-    stream.last_write_us = get_tmr_us();
+    u64 first = sector, last = (u64)sector + blocks;
+    for (unsigned i = 0; i < 4; ++i) {
+        u64 expect = stream.readers[i].expect;
+        if (stream.readers[i].seen && last + StreamWriteNearBlocks > expect &&
+            first < expect + StreamWriteNearBlocks)
+            stream.last_write_us = get_tmr_us();
+    }
     sdmmc_read_ahead_quiesce();
     for (unsigned i = 0; i < 2; ++i) {
         stream_half_t *half = &stream.half[i];
