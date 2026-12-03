@@ -270,7 +270,7 @@ static bool stop_failed_transfer(sdmmc_storage_t *storage)
 	return reset;
 }
 
-static int storage_transfer_once(sdmmc_storage_t *storage, u32 *blkcnt_out, u32 sector, u32 num_sectors, void *buf, u32 is_write)
+static int storage_transfer_mode(sdmmc_storage_t *storage, u32 *blkcnt_out, u32 sector, u32 num_sectors, void *buf, u32 is_write, u8 auto_command)
 {
 	sdmmc_t *host = storage->sdmmc;
 	sdmmc_cmd_t cmd;
@@ -278,7 +278,7 @@ static int storage_transfer_once(sdmmc_storage_t *storage, u32 *blkcnt_out, u32 
 		sector, SDMMC_RSP_TYPE_1, 0);
 	sdmmc_req_t req = {
 		.buf = buf, .num_sectors = num_sectors, .blksize = 512,
-		.is_write = is_write, .is_multi_block = 1, .auto_command = SdmmcAutoStop,
+		.is_write = is_write, .is_multi_block = 1, .auto_command = auto_command,
 	};
 #ifdef EMUMMC_DDR200_ADMA_PROBE
 	u64 previous_deadline = host->deadline_us;
@@ -288,30 +288,10 @@ static int storage_transfer_once(sdmmc_storage_t *storage, u32 *blkcnt_out, u32 
 			host->deadline_us = MIN(previous_deadline, host->deadline_us);
 	}
 #endif
-#ifdef EMUMMC_DDR200_COUNTED_READS
-	bool test_counted = host->id == SDMMC_1 && !is_write && num_sectors >= DdrVerifyBlocks &&
-		host->divisor == 199680 && storage->ddr.rate == DdrRateFull &&
-		storage->ddr.ready && !host->deadline_us;
-	u16 control = host->regs->hostctl2;
-	u16 mode = SDHCI_HOST_VERSION_4_EN | SDHCI_ADDRESSING_64BIT_EN;
-	u8 version = host->regs->hcver & 0xff;
-	bool supported = (storage->scr.cmds & SD_SCR_CMD23_SUPPORT) != 0;
-	if (test_counted && supported && version >= 2 && (control & mode) == mode &&
-	    !storage->ddr.counted_reads_failed)
-		req.auto_command = SdmmcAutoBlockCount;
-#endif
 	bool ok = sdmmc_execute_cmd(host, &cmd, &req, blkcnt_out);
 #ifdef EMUMMC_DDR200_ADMA_PROBE
 	/* A speculative DMA timeout must leave time for CMD12 and CMD13. */
 	host->deadline_us = previous_deadline;
-#endif
-#ifdef EMUMMC_DDR200_COUNTED_READS
-	if (test_counted) {
-		if (req.auto_command == SdmmcAutoBlockCount && !ok)
-			storage->ddr.counted_reads_failed = true;
-		ddr_trace_counted_read(version, supported, storage->ddr.counted_reads_failed,
-			ok && req.auto_command == SdmmcAutoBlockCount);
-	}
 #endif
 	if (ok)
 		return 1;
@@ -340,9 +320,56 @@ static int storage_transfer_once(sdmmc_storage_t *storage, u32 *blkcnt_out, u32 
 	return 0;
 }
 
+static int storage_transfer_once(sdmmc_storage_t *storage, u32 *blkcnt_out, u32 sector, u32 num_sectors, void *buf, u32 is_write)
+{
+	return storage_transfer_mode(storage, blkcnt_out, sector, num_sectors, buf, is_write, SdmmcAutoStop);
+}
+
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+/* Auto CMD23 needs a CMD23-capable card and a host in SDHCI v4 mode, where
+   the block count goes in SYSAD. Bits 0-5 hold the spec version field,
+   bit 6 card support and bit 7 v4 mode. */
+static u32 counted_write_flags(sdmmc_storage_t *storage)
+{
+	sdmmc_t *host = storage->sdmmc;
+	u16 mode = SDHCI_HOST_VERSION_4_EN | SDHCI_ADDRESSING_64BIT_EN;
+	return (host->regs->hcver & 0x3f) |
+		((storage->scr.cmds & SD_SCR_CMD23_SUPPORT) ? 0x40 : 0) |
+		((host->regs->hostctl2 & mode) == mode ? 0x80 : 0);
+}
+#endif
+
 int sdmmc_storage_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 count, void *buf, u32 write)
 {
-    return storage_transfer_once(storage, done, sector, count, buf, write);
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+	/* Telling the card the length up front (CMD23) instead of stopping it
+	   afterwards (CMD12) lets it plan the programming. Linux does the same
+	   for SD writes. If a counted write fails, CMD23 stays off until
+	   reboot and the write is repeated once with CMD12. Writing the same
+	   data to the same blocks again is safe. */
+	sdmmc_t *host = storage->sdmmc;
+	if (write && host->id == SDMMC_1) {
+		u32 flags = counted_write_flags(storage);
+		bool usable = (flags & 0xc0) == 0xc0 && (flags & 0x3f) >= 2 &&
+			!storage->ddr.counted_writes_failed && !host->wake_commands;
+		if (usable) {
+			if (storage_transfer_mode(storage, done, sector, count, buf, write, SdmmcAutoBlockCount)) {
+				ddr_trace_write_cmd(*done, flags, true, false);
+				return 1;
+			}
+			storage->ddr.counted_writes_failed = true;
+			ddr_trace_write_cmd(0, flags, false, true);
+			if (!storage->ddr.ready)
+				return 0;
+			*done = 0;
+		}
+		int ok = storage_transfer_once(storage, done, sector, count, buf, write);
+		if (ok)
+			ddr_trace_write_cmd(*done, flags, false, storage->ddr.counted_writes_failed);
+		return ok;
+	}
+#endif
+	return storage_transfer_once(storage, done, sector, count, buf, write);
 }
 
 #ifdef EMUMMC_DDR200_STREAM
@@ -419,12 +446,10 @@ static int wake_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 co
         if (!sdmmc_reset_transfer(host))
             break;
         bool sdma = retry != 0;
-#ifndef EMUMMC_DDR200_ADMA_READAHEAD_ONLY
         if (!sdma && sdmmc_adma2_supported(host) && !sdmmc_adma_remap()) {
             ddr_trace_wake(WakeRetry, SdmmcDmaAdma2, DdrCommandDmaSetup);
             continue;
         }
-#endif
         *done = 0;
         host->wake_sdma = sdma;
         ok = storage_transfer_once(storage, done, sector, count, buf, write);

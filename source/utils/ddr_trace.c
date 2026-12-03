@@ -128,9 +128,6 @@ static _Atomic u32 verify_attempts, verify_passed, verify_pair;
 static _Atomic u32 recovery_attempts, recovery_passed;
 static _Atomic u32 hygiene_attempts, hygiene_passed, hygiene_last;
 static _Atomic u32 function_status;
-#ifdef EMUMMC_DDR200_COUNTED_READS
-static _Atomic u32 counted_reads, counted_read_flags;
-#endif
 static _Atomic u64 checkpoint, functions, ladder, bytes_since_reassert;
 static _Atomic u64 first_failure[2], last_failure[2];
 static _Atomic u64 sd_stats[2][2], fs_stats[2][2], matrix_stats[2][2];
@@ -258,6 +255,22 @@ void ddr_trace_card(const u8 *status, bool selected)
     if (selected)
         function_status = ((u32)status[16] << 8) | status[15];
 }
+
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+static _Atomic u32 write_cmds, small_write_cmds, counted_writes, counted_write_flags;
+
+void ddr_trace_write_cmd(u32 blocks, u32 flags, bool counted, bool disabled)
+{
+    counted_write_flags = flags | ((u32)disabled << 8);
+    if (!blocks)
+        return;
+    ++write_cmds;
+    if (blocks <= 128)
+        ++small_write_cmds;
+    if (counted)
+        ++counted_writes;
+}
+#endif
 
 void ddr_trace_io(bool write)
 {
@@ -434,14 +447,6 @@ void ddr_trace_fs_perf(bool write, u32 blocks, u64 elapsed)
 #endif
 }
 
-#ifdef EMUMMC_DDR200_COUNTED_READS
-void ddr_trace_counted_read(u8 version, bool supported, bool disabled, bool completed)
-{
-    counted_read_flags = (version & 0x3f) | ((u32)supported << 6) | ((u32)disabled << 7);
-    if (completed)
-        ++counted_reads;
-}
-#endif
 
 #ifdef EMUMMC_DDR200_READ_AHEAD
 void ddr_trace_read_ahead_map(Result result)
@@ -503,11 +508,9 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
 #if defined(EMUMMC_DDR200_DLL_DIAG)
     ctx->gprs[0] = ctx->error_desc == 0xdd200066u ? 0x444452323030001aull : 0x444452323030001bull;
 #elif defined(EMUMMC_DDR200_STREAM)
-    ctx->gprs[0] = 0x444452323030001cull;
+    ctx->gprs[0] = 0x444452323030001dull;
 #elif defined(EMUMMC_DDR200_ADMA_PROBE)
     ctx->gprs[0] = 0x444452323030001aull;
-#elif defined(EMUMMC_DDR200_COUNTED_READS)
-    ctx->gprs[0] = 0x4444523230300015ull;
 #elif defined(EMUMMC_DDR200_READ_AHEAD)
     ctx->gprs[0] = 0x4444523230300014ull;
 #elif defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
@@ -548,10 +551,6 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
     ctx->gprs[29] = clock_registers;
     ctx->gprs[30] = ladder | ((u64)function_status << 32);
     ctx->gprs[31] = matrix_status;
-#ifdef EMUMMC_DDR200_COUNTED_READS
-    ctx->gprs[5] |= (u64)MIN(counted_reads, 0xffffu) << 48;
-    ctx->gprs[30] |= (u64)counted_read_flags << 24;
-#endif
 #if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_MATRIX)
     ctx->gprs[2] = ((u64)large_read_commands << 32) | large_read_restarts;
     ctx->gprs[30] |= (u64)MIN(write_errors, 0xffffu) << 48;
@@ -563,6 +562,11 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
     ctx->gprs[31] |= (u64)largest_fs_read << 32;
     ctx->pstate = map_attempts;
     ctx->far = ((u64)map_result << 32) | read_ahead_blocks;
+#endif
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+    /* pc and module_base are otherwise unused in these reports. */
+    ctx->pc = ((u64)write_cmds << 32) | small_write_cmds;
+    ctx->module_base = ((u64)counted_writes << 32) | counted_write_flags;
 #endif
     ctx->afsr0 = native_before >> 16;
     ctx->afsr1 = native_after >> 16;

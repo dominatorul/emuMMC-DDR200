@@ -158,6 +158,22 @@ int main(void)
     }
     assert(plain_reads - plain_before == 24);
 
+    /* 16 KiB sequential reads go direct for the first MiB, then stream:
+       of 256 reads over 4 MiB, only the run-in reads reach the card. */
+    stream_reset();
+    plain_before = plain_reads;
+    for (u32 k = 0; k < 256; ++k)
+        fs_read(1000 + k * 32, 32);
+    assert(plain_reads - plain_before <= 66);
+
+    /* Short runs of small metadata reads never start a fill. */
+    stream_reset();
+    unsigned issued_before = issued;
+    for (u32 k = 0; k < 8; ++k)
+        for (u32 j = 0; j < 8; ++j)
+            fs_read(10000 + k * 600 + j * 32, 32);
+    assert(issued == issued_before);
+
     /* Horizon's soak pattern per MiB: 511 KiB, a 16 KiB reread of the
        cluster tail, then 512 KiB. After run-in nothing goes direct and a
        fill is in flight behind every read. */

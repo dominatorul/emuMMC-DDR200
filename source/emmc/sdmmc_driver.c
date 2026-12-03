@@ -664,7 +664,7 @@ static int _sdmmc_send_cmd(sdmmc_t *sdmmc, sdmmc_cmd_t *cmd, bool is_data_presen
 		cmdflags |= SDHCI_CMD_ABORTCMD;
 	if (is_data_present)
 		cmdflags |= SDHCI_CMD_DATA;
-#ifdef EMUMMC_DDR200_COUNTED_READS
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
 	else
 		sdmmc->regs->trnmod &= ~(SDHCI_TRNS_AUTO_CMD12 | SDHCI_TRNS_AUTO_CMD23);
 #endif
@@ -1182,10 +1182,6 @@ static int _sdmmc_config_dma(sdmmc_t *sdmmc, u32 *blkcnt_out, sdmmc_req_t *req)
 #ifdef EMUMMC_DDR200_ADMA_PROBE
 	bool adma = sdmmc->id == SDMMC_1 && !sdmmc->handoff_sdma && !sdmmc->wake_sdma &&
 		(sdmmc->regs->capareg & SDHCI_CAN_ADMA2);
-#ifdef EMUMMC_DDR200_ADMA_READAHEAD_ONLY
-	adma &= !req->is_write && req->blksize == 512 &&
-		sdmmc_read_ahead_dma(req->buf, blkcnt) != 0;
-#endif
 	if (adma) {
 		sdmmc->dma_progress.mode = SdmmcDmaAdma2;
 		blkcnt = MIN(blkcnt, SdmmcAdmaBytes / req->blksize);

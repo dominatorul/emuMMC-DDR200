@@ -13,6 +13,9 @@ void ddr_trace_wake_host(const sdmmc_t *host) { (void)host; }
 static t210_sdmmc_t regs;
 static sdmmc_t host = {.regs = &regs, .id = SDMMC_1};
 static sdmmc_storage_t card;
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+static unsigned counted_ok, counted_plain, counted_failed, reject_counted;
+#endif
 static char window[DdrVerifyBytes];
 static mmc_obj_t dma;
 static sdmmc_accessor_t accessor = {.parent = &dma};
@@ -43,11 +46,6 @@ void ddr_trace_clock_drop(enum DdrRate from, enum DdrRate to, enum DdrDropReason
 }
 #else
 enum { RelaxedProbes = 2 };
-#endif
-#ifdef EMUMMC_DDR200_COUNTED_READS
-static enum SdmmcAutoCommand last_auto_command;
-static unsigned counted_reads;
-static bool counted_reads_disabled;
 #endif
 static unsigned no_ready, hint_scans, switched_to_stock, log_events;
 static bool stop_ok, inconsistent, verify_rejected, verify_guarded_only;
@@ -227,8 +225,14 @@ int sdmmc_execute_cmd(sdmmc_t *target, sdmmc_cmd_t *cmd, sdmmc_req_t *req, u32 *
         return 1;
     }
     assert(req->blksize == 512);
-#ifdef EMUMMC_DDR200_COUNTED_READS
-    last_auto_command = req->auto_command;
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+    assert(!req->is_write || req->auto_command != SdmmcAutoBlockCount ||
+           (card.scr.cmds & SD_SCR_CMD23_SUPPORT));
+    if (req->is_write && req->auto_command == SdmmcAutoBlockCount && reject_counted) {
+        --reject_counted;
+        host.command_failure = DdrCommandTransfer;
+        return 0;
+    }
 #endif
     ++commands;
     unsigned tap = regs.venclkctl >> 16;
@@ -315,15 +319,20 @@ void ddr_trace_io_error(const sdmmc_t *target, u32 opcode, u32 count)
 }
 void ddr_trace_hygiene(bool stopped, bool ready, bool reset) { assert(reset == ready && (!ready || stopped)); }
 void ddr_trace_read_recovery(const sdmmc_t *target, bool ok) { assert(target == &host); (void)ok; }
-#ifdef EMUMMC_DDR200_COUNTED_READS
-void ddr_trace_counted_read(u8 version, bool supported, bool disabled, bool completed)
+void ddr_trace_stage(enum DdrStage stage, u32 data) { (void)stage; (void)data; }
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+void ddr_trace_write_cmd(u32 blocks, u32 flags, bool counted, bool disabled)
 {
-    assert(!completed || (supported && version >= 2 && !disabled));
-    counted_reads += completed;
-    counted_reads_disabled = disabled;
+    (void)flags;
+    if (!blocks)
+        ++counted_failed;
+    else if (counted)
+        ++counted_ok;
+    else
+        ++counted_plain;
+    (void)disabled;
 }
 #endif
-void ddr_trace_stage(enum DdrStage stage, u32 data) { (void)stage; (void)data; }
 void ddr_trace_reassert(void) {}
 void ddr_trace_power(enum DdrPowerEvent event, bool ok)
 {
@@ -519,24 +528,6 @@ int main(void)
     assert(card.ddr.ready && card.ddr.rate == DdrRateFull && !host.deadline_us);
     assert(host.dma_progress.sampled && host.dma_progress.remaining == 128 && host.dma_resumes == 3);
 #endif
-#ifdef EMUMMC_DDR200_COUNTED_READS
-    reset();
-    u32 transferred;
-    regs.hcver = 2;
-    regs.hostctl2 |= SDHCI_HOST_VERSION_4_EN | SDHCI_ADDRESSING_64BIT_EN;
-    assert(sdmmc_storage_transfer(&card, &transferred, 1024, 1024, window, 0));
-    assert(last_auto_command == SdmmcAutoStop);
-    card.scr.cmds = SD_SCR_CMD23_SUPPORT;
-    assert(sdmmc_storage_transfer(&card, &transferred, 1024, 1024, window, 1));
-    assert(last_auto_command == SdmmcAutoStop);
-    assert(sdmmc_storage_transfer(&card, &transferred, 1024, 1024, window, 0));
-    assert(last_auto_command == SdmmcAutoBlockCount && counted_reads == 1);
-    fail_reads = 1;
-    assert(!sdmmc_storage_transfer(&card, &transferred, 1024, 1024, window, 0));
-    assert(stops == 1 && resets == 1 && counted_reads_disabled && card.ddr.counted_reads_failed);
-    assert(sdmmc_storage_transfer(&card, &transferred, 1024, 1024, window, 0));
-    assert(last_auto_command == SdmmcAutoStop && counted_reads == 1);
-#endif
     reset();
     host.powersave_enabled = SDMMC_POWER_SAVE_DISABLE;
     assert(!sdmmc_ddr200_initial(&card, functions) && !verifies);
@@ -573,15 +564,7 @@ int main(void)
     card.ddr.busy_us = DdrTrackBusyUs;
     assert(sdmmc_ddr200_before_io(&card, 1024, false) && tap_readback(&host) == 33);
     assert(card.ddr.rate == DdrRateFull && verifies == 4 + RelaxedProbes);
-#ifdef EMUMMC_DDR200_DRIVE_C
-    assert(card.ddr.drive == SD_SET_DRIVER_TYPE_C);
-    reset();
-    reject_type_c = true;
-    full_eye = (ddr_eye_t){32, 48};
-    host.powersave_enabled = SDMMC_POWER_SAVE_DISABLE;
-    assert(sdmmc_ddr200_initial(&card, functions));
-    assert(card.ddr.drive == SD_SET_DRIVER_TYPE_A);
-#elif defined(EMUMMC_DDR200_PERF_TRIAL)
+#if defined(EMUMMC_DDR200_PERF_TRIAL)
     assert(card.ddr.drive == SD_SET_DRIVER_TYPE_A);
 #endif
 
@@ -813,6 +796,28 @@ int main(void)
     fail_reads = 1;
     assert(!_sdmmc_storage_readwrite(&card, 1024, 16, buf, 1));
     assert(stops == 1 && resets == 1 && verifies == RelaxedProbes && commands == RelaxedProbes + 1);
+
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+    /* Writes use Auto CMD23 when card and host support it. One failure
+       repeats that write with Auto CMD12 and keeps CMD23 off. */
+    reset();
+    counted_ok = counted_plain = counted_failed = 0;
+    u32 done = 0;
+    assert(sdmmc_storage_transfer(&card, &done, 2048, 64, buf, 1) && done == 64);
+    assert(counted_plain == 1 && counted_ok == 0);
+    regs.hcver = 3;
+    regs.hostctl2 |= SDHCI_HOST_VERSION_4_EN | SDHCI_ADDRESSING_64BIT_EN;
+    card.scr.cmds = SD_SCR_CMD23_SUPPORT;
+    assert(sdmmc_storage_transfer(&card, &done, 2048, 64, buf, 1) && done == 64);
+    assert(counted_ok == 1);
+    reject_counted = 1;
+    assert(sdmmc_storage_transfer(&card, &done, 2048, 64, buf, 1) && done == 64);
+    assert(counted_failed == 1 && counted_plain == 2 && card.ddr.counted_writes_failed);
+    assert(sdmmc_storage_transfer(&card, &done, 2048, 64, buf, 1) && counted_plain == 3 && counted_ok == 1);
+    card.scr.cmds = 0;
+    card.ddr.counted_writes_failed = false;
+    puts("Auto CMD23 writes fall back to Auto CMD12 after one failure");
+#endif
 
 #ifdef EMUMMC_DDR200_MATRIX
     reset();

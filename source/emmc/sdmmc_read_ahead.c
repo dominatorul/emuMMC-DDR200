@@ -443,6 +443,9 @@ enum {
     StreamHalfBlocks = ReadAheadBlocks / 2,
     StreamRunIn = 256 * 1024 / 512,
     StreamMinRequest = 32 * 1024 / 512,
+    /* A reader built from requests under 32 KiB must cover 1 MiB first, so
+       short runs of metadata reads never start fills. */
+    StreamSmallRunIn = 1024 * 1024 / 512,
     StreamFailureLimit = 8,
     StreamPauseUs = 2000000,
     StreamOverlap = 32 * 1024 / 512,
@@ -457,7 +460,7 @@ static struct {
     u32 inflight_first;
     u64 inflight_at;
     /* Up to four sequential readers. Only the active one prefetches. */
-    struct { u64 expect, seen; u32 run; } readers[4];
+    struct { u64 expect, seen; u32 run; bool small; } readers[4];
     int active;
     u32 failures;
     u64 paused_until;
@@ -649,8 +652,9 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
     /* Metadata and other reads elsewhere must not end a stream. A request
        continues a reader if it lands just past its last read (within
        1 MiB past for the active reader), or in data buffered or in flight for the active reader.
-       Other requests start a new reader in the oldest slot. A reader takes
-       over the window only after 256 KiB of adjacent reads. */
+       Other requests start a new reader in the oldest non-active slot. A
+       reader takes over the window after 256 KiB of adjacent reads, or
+       1 MiB if it started with a request under 32 KiB. */
     u64 end = (u64)sector + blocks;
     u64 now = get_tmr_us();
     u8 flags = 0;
@@ -673,7 +677,7 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
     if (match < 0 && stream.active >= 0 && (inflight_hit || stream_covered(sector, blocks)))
         match = stream.active;
     if (match >= 0) {
-        stream.readers[match].run = MIN(stream.readers[match].run + blocks, StreamRunIn);
+        stream.readers[match].run = MIN(stream.readers[match].run + blocks, StreamSmallRunIn);
         stream.readers[match].expect = MAX(stream.readers[match].expect, end);
         stream.readers[match].seen = now;
     } else {
@@ -683,10 +687,12 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
                 oldest = i;
         if (oldest == stream.active)
             oldest = (oldest + 1) % 4;
-        if (blocks >= StreamMinRequest) {
-            stream.readers[oldest].expect = end;
-            stream.readers[oldest].run = 0;
-            stream.readers[oldest].seen = now;
+        bool small = blocks < StreamMinRequest;
+        stream.readers[oldest].expect = end;
+        stream.readers[oldest].run = 0;
+        stream.readers[oldest].seen = now;
+        stream.readers[oldest].small = small;
+        if (!small) {
             flags |= DdrStreamRestart;
             ddr_trace_stream(DdrStreamRestarts, 1);
         } else {
@@ -697,9 +703,13 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
 
     /* Any read of the active stream may start the next fill, including
        the small cluster-tail reads that often finish waiting for one. */
-    bool streaming = match >= 0 && stream.readers[match].run >= StreamRunIn &&
-        stream.readers[match].expect == end &&
-        (blocks >= StreamMinRequest || match == stream.active);
+    bool streaming = false;
+    if (match >= 0) {
+        bool small = stream.readers[match].small;
+        streaming = stream.readers[match].run >= (small ? StreamSmallRunIn : StreamRunIn) &&
+            stream.readers[match].expect == end &&
+            (small || blocks >= StreamMinRequest || match == stream.active);
+    }
     if (streaming)
         stream.active = match;
     stream.last_wait_us = 0;

@@ -17,14 +17,14 @@ void ddr_trace_tuning(sdmmc_t *host, const u32 raw[4], const u32 complete[4],
                       u32 count, u32 tap, u32 width, u32 selected_tap);
 void ddr_trace_card(const u8 *status, bool selected);
 void ddr_trace_io(bool write);
+#ifdef EMUMMC_DDR200_COUNTED_WRITES
+void ddr_trace_write_cmd(u32 blocks, u32 flags, bool counted, bool disabled);
+#endif
 void ddr_trace_io_error(const sdmmc_t *host, u32 command, u32 blocks);
 void ddr_trace_read_recovery(const sdmmc_t *host, bool succeeded);
 void ddr_trace_sd_perf(const sdmmc_t *host, bool write, bool succeeded, bool copied,
                        u32 blocks, u64 elapsed_us, u64 dma_us);
 void ddr_trace_fs_perf(bool write, u32 blocks, u64 elapsed_us);
-#ifdef EMUMMC_DDR200_COUNTED_READS
-void ddr_trace_counted_read(u8 version, bool supported, bool disabled, bool completed);
-#endif
 #ifdef EMUMMC_DDR200_READ_AHEAD
 void ddr_trace_read_ahead_map(Result result);
 void ddr_trace_read_ahead(u32 blocks);

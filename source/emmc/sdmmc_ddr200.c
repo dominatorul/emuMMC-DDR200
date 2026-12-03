@@ -394,9 +394,6 @@ static bool enter_ddr(sdmmc_storage_t *storage, u8 status[64])
 #if defined(EMUMMC_DDR200_PERF_TRIAL) && !defined(EMUMMC_DDR200_HEKATE_TUNING)
     /* Try the advertised card drive settings while the bus is still SDR. */
     const u8 drives[] = {
-#ifdef EMUMMC_DDR200_DRIVE_C
-        SD_SET_DRIVER_TYPE_C,
-#endif
         SD_SET_DRIVER_TYPE_A,
     };
     for (unsigned i = 0; i < sizeof(drives); ++i) {

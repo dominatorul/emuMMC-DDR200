@@ -317,7 +317,7 @@ def print_policy_trace(data, gprs):
     if matrix_capacity not in (0, 40):
         raise ValueError('invalid DDR200 trace capacity')
     calibration = gprs[4] >> 32
-    if version in (26, 28) and not matrix_capacity and calibration & 0x80 and \
+    if version in (26, 28, 29) and not matrix_capacity and calibration & 0x80 and \
             (calibration & 0x7F) <= ((calibration >> 8) & 0x7F):
         left, right = calibration & 0x7F, (calibration >> 8) & 0x7F
         # A calibration entry starts from a five- to seven-tap runtime eye.
@@ -399,21 +399,32 @@ def print_policy_trace(data, gprs):
                   f'last result {result:#010x}')
         if perf_version >= 20:
             print(f'Read-ahead fills {(gprs[4] >> 32) & 0xFFFF} completed, {gprs[4] >> 48} failed')
-        if perf_version >= 21:
+        if perf_version == 29:
+            cmds, small = struct.unpack_from('<II', data, 0x110)
+            counted, flags = struct.unpack_from('<II', data, 0x118)
+            w_blocks, w_usec = gprs[16], gprs[17]
+            if cmds:
+                print(f'SD write commands {cmds}, average {w_blocks / (2 * cmds):.1f} KiB, '
+                      f'{small} of 64 KiB or less, {w_blocks * 512 / max(w_usec, 1):.2f} MB/s '
+                      f'({w_usec / cmds:.0f} us each)')
+            print(f'Auto CMD23 writes {counted}, host version field {flags & 0x3F}, '
+                  f'card support {bool(flags & 0x40)}, host v4 mode {bool(flags & 0x80)}, '
+                  f'disabled after failure {bool(flags & 0x100)}')
+        elif perf_version >= 21:
             flags = (state >> 24) & 0xFF
             print(f'Auto CMD23 completed {gprs[5] >> 48} reads, host version field {flags & 0x3F}, '
                   f'card support {bool(flags & 0x40)}, disabled after failure {bool(flags & 0x80)}')
     dma_capacity = 23 if perf_version >= 24 else len(DMA_SAMPLES) + 2 if perf_version >= 22 else 0
     if dma_capacity:
         print_dma_comparison(data, 0x150 + (48 - dma_capacity) * 16, perf_version)
-    if perf_version == 28:
+    if perf_version in (28, 29):
         print_stream_trace(data, gprs, 0x150 + (48 - dma_capacity) * 16)
     elif perf_version >= 24:
         print_batch_trace(data, 0x150 + (48 - dma_capacity) * 16)
     if perf_version >= 25:
         print_lifecycle(data, 0x150 + (48 - dma_capacity) * 16)
     runtime_capacity = 48 - matrix_capacity - dma_capacity
-    if perf_version in (26, 28):
+    if perf_version in (26, 28, 29):
         runtime_capacity -= 22
         if perf_version == 26:
             print_wake(data, gprs, 0x150 + runtime_capacity * 16)
@@ -465,7 +476,7 @@ def decode(path):
     magic, reason, title = struct.unpack_from('<IIQ', data)
     gprs = struct.unpack_from('<32Q', data, 0x10)
     trace_version = gprs[0] & 0xFF
-    if magic != 0x32454641 or gprs[0] >> 8 != 0x44445232303000 or not 6 <= trace_version <= 28:
+    if magic != 0x32454641 or gprs[0] >> 8 != 0x44445232303000 or not 6 <= trace_version <= 29:
         raise ValueError(f'{path} does not contain an emuMMC DDR200 trace')
     if trace_version >= 9 and len(data) < PERF_OFFSET:
         raise ValueError(f'{path} is too short for a GPIO trace')
