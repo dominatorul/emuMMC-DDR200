@@ -13,16 +13,19 @@ so far, depending on the card.
 
 ### Tested cards
 
-v1.0.2 on a Switch OLED, measured with [SDBench 1.2.1](tools/sdbench). Each
-value is the best block size of a full run. MB/s means 10^6 bytes per second.
+v1.0.2, measured with [SDBench](tools/sdbench). Each value is the best block
+size of a full run. MB/s means 10^6 bytes per second. Clocks are CPU / RAM
+in MHz; the recommended test is 1785 / 1600.
 
-| Card | HOS | Seq read | Sustained read | Random 4 KiB read | Write (new file) | Overwrite | 4 KiB write | 4 KiB overwrite |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Samsung PRO Ultimate 512 GB | 16.0.3 | **177.1 MB/s** | **177.0 MB/s** | **2,621 IOPS** | **69.4 MB/s** | **74.1 MB/s** | **2.43 MB/s** | **4.20 MB/s** |
-| Samsung PRO Plus 512 GB | 21.2.0 | 147.8 MB/s | 141.1 MB/s | 1,761 IOPS | 26.9 MB/s | 28.3 MB/s | 1.01 MB/s | 1.95 MB/s |
+| Card | Console | Clocks | HOS | Seq read | Sustained read | Random 4 KiB read | Write (new file) | Overwrite | 4 KiB write | 4 KiB overwrite |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Samsung PRO Ultimate 512 GB | OLED | 1020 / 1331 (stock) | 16.0.3 | **177.1 MB/s** | **177.0 MB/s** | **2,621 IOPS** | **69.4 MB/s** | **74.1 MB/s** | **2.43 MB/s** | **4.20 MB/s** |
+| Samsung PRO Plus 512 GB | OLED | 1785 / 1600 | 21.2.0 | 147.8 MB/s | 141.1 MB/s | 1,761 IOPS | 26.9 MB/s | 28.3 MB/s | 1.01 MB/s | 1.95 MB/s |
+| Samsung EVO Select 512 GB | Lite | 1785 / 1600 | 23.0.1 | 124.2 MB/s | 124.2 MB/s | 2,007 IOPS | 4.9 MB/s | 5.0 MB/s | 0.61 MB/s | 1.12 MB/s |
 
-Both runs verified 1,680 MiB with 0 data errors. The PRO Ultimate result is
-from muha. More cards, consoles and versions are collected on the
+Every run verified 1,680 MiB with 0 data errors. The PRO Ultimate result is
+from muha, at stock clocks. The EVO Select read about 105 MB/s before DDR200;
+its writes are about 5 MB/s with or without it, so the card limits them. More cards, consoles and versions are collected on the
 **[SDBench results page](https://dominatorul.github.io/sdbench-results/)**;
 [submit yours](https://github.com/dominatorul/sdbench-results/issues/new?template=submit.yml).
 
@@ -62,8 +65,8 @@ behind every Horizon read, so the card never waits for Horizon.
 ## Status
 
 - **Tested setup:** Samsung PRO Plus on HOS 21.2.0, Atmosphère 1.12.2 and
-  Hekate 6.5.5, and Samsung PRO Ultimate on HOS 16.0.3, both on a Switch
-  OLED. See the
+  Hekate 6.5.5, Samsung PRO Ultimate on HOS 16.0.3 (both on a Switch OLED),
+  and Samsung EVO Select on a Switch Lite with HOS 23.0.1. See the
   [results page](https://dominatorul.github.io/sdbench-results/) for more.
 - **Supported HOS:** 1.0.0 to 23.5.0, from the mainline emuMMC FS tables.
 - **Cards:** see [SD cards](#sd-cards) below.
