@@ -158,6 +158,23 @@ int main(void)
     }
     assert(plain_reads - plain_before == 24);
 
+    /* Horizon's soak pattern per MiB: 511 KiB, a 16 KiB reread of the
+       cluster tail, then 512 KiB. After run-in nothing goes direct and a
+       fill is in flight behind every read. */
+    stream_reset();
+    plain_before = plain_reads;
+    unsigned in_flight = 0;
+    for (u32 k = 0; k < 12; ++k) {
+        u32 s = 30000 + k * 2048;
+        fs_read(s, 1022);
+        fs_read(s + 992, 32);
+        fs_read(s + 1024, 1024);
+        if (k >= 2) {
+            in_flight += pending;
+        }
+    }
+    assert(plain_reads - plain_before <= 4 && in_flight == 10);
+
     /* A random read waits for the background read and goes direct. */
     unsigned before = plain_reads;
     fs_read(123, 8);   /* not buffered: waits, then reads directly */

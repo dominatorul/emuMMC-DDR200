@@ -445,6 +445,7 @@ enum {
     StreamMinRequest = 32 * 1024 / 512,
     StreamFailureLimit = 8,
     StreamPauseUs = 2000000,
+    StreamOverlap = 32 * 1024 / 512,
 };
 
 typedef struct { u32 first, blocks, used; } stream_half_t;
@@ -656,10 +657,13 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
     int match = -1;
     for (int i = 0; i < 4; ++i) {
         u64 expect = stream.readers[i].expect;
+        /* FS rereads the cluster tail before the next read, so a request
+           may start up to 32 KiB before the last end. */
         u64 slack = i == stream.active ? StreamHalfBlocks : 1;
-        if (stream.readers[i].seen && sector >= expect && sector - expect < slack) {
+        if (stream.readers[i].seen && (u64)sector + StreamOverlap >= expect &&
+            (sector < expect || sector - expect < slack)) {
             match = i;
-            if (sector != expect)
+            if (sector > expect)
                 flags |= DdrStreamSkip;
             break;
         }
@@ -691,8 +695,11 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
         }
     }
 
+    /* Any read of the active stream may start the next fill, including
+       the small cluster-tail reads that often finish waiting for one. */
     bool streaming = match >= 0 && stream.readers[match].run >= StreamRunIn &&
-        blocks >= StreamMinRequest && stream.readers[match].expect == end;
+        stream.readers[match].expect == end &&
+        (blocks >= StreamMinRequest || match == stream.active);
     if (streaming)
         stream.active = match;
     stream.last_wait_us = 0;
