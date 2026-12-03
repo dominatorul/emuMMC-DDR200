@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Dominatorul is credited as an author, first, in the app info and README.
-- `make DEV=1` builds `sdbench-dev.nro`, a quick developer build: a short read check, then detailed write tests with per-call latency, random overwrites, a 512 MiB sustained write and a small-file test. It logs to `/bench/sdbench-dev.log`.
+- `make DEV=1` builds `sdbench-dev.nro`, a one-minute developer build: one read pass, then write tests with per-call latency, random overwrites, a 256 MiB sustained write and a small-file test. It logs to `/bench/sdbench-dev.log`.
 
 ## 1.2.1
 

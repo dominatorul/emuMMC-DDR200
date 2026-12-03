@@ -48,18 +48,17 @@ and CID.
 
 ## Developer build
 
-`make DEV=1` builds `sdbench-dev.nro` for driver work. It runs in a few
-minutes and logs to `/bench/sdbench-dev.log`:
+`make DEV=1` builds `sdbench-dev.nro` for driver work. It takes about a
+minute and logs to `/bench/sdbench-dev.log`:
 
 1. A 128 MiB test file, timed.
-2. A short read check: one pass at 1 MiB, 512 KiB and 16 KiB, plus the
-   random reads.
-3. Writes to a new file and overwrites in place at 8 MiB down to 4 KiB,
-   with the median, 99th percentile and longest call time and the flush
-   time for each size. Every new file is read back.
+2. One 1 MiB read pass over it.
+3. Writes to a new file and overwrites in place at 8 MiB, 1 MiB, 128 KiB,
+   32 KiB and 4 KiB, with the median, 99th percentile and longest call
+   time and the flush time for each size. Every new file is read back.
 4. Random overwrites at 4 KiB and 64 KiB, queue depth 1.
-5. A 512 MiB sustained write, reported per 64 MiB, then verified.
-6. 256 small files of 64 KiB, each created, written and flushed.
+5. A 256 MiB sustained write, reported per 32 MiB, then verified.
+6. 128 small files of 64 KiB, each created, written and flushed.
 
 ## Building
 

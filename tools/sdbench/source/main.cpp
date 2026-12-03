@@ -316,7 +316,7 @@ static void PrintRate(const char *kind, u64 chunk, double mbs, double lo, double
 
 // Queue-depth-1 random reads at aligned offsets. Only the read calls are
 // timed; each result is verified between reads.
-static void RandomReads() {
+[[maybe_unused]] static void RandomReads() {
     Print("Random read, queue depth 1, data verified\n");
     struct { u64 chunk, ops; } tests[] = {{4 * KiB, 4096}, {64 * KiB, 2048}, {512 * KiB, 512}};
     FsFile file;
@@ -578,23 +578,18 @@ static void PrintWrite(const char *kind, u64 chunk, const WriteResult &r) {
           kind, label, r.mbs, r.med_ms, r.p99_ms, r.max_ms, r.flush_ms);
 }
 
-static const u64 DevChunks[] = {8 * MiB, 1 * MiB, 256 * KiB, 128 * KiB, 64 * KiB,
-                                32 * KiB, 16 * KiB, 4 * KiB};
+static const u64 DevChunks[] = {8 * MiB, 1 * MiB, 128 * KiB, 32 * KiB, 4 * KiB};
 
 static u64 DevTotal(u64 chunk) {
-    // About 2-5 seconds per size at today's speeds.
-    return std::min(64 * MiB, chunk * 1024);
+    // At most about 4 seconds per size at today's speeds.
+    return std::min(32 * MiB, chunk * 512);
 }
 
-static void DevReads() {
-    Print("Read check, one pass each\n");
-    const u64 chunks[] = {1 * MiB, 512 * KiB, 16 * KiB};
-    for (u64 chunk : chunks) {
-        double r = ReadRun(chunk, std::min(FixtureSize, chunk * 8192));
-        if (r < 0.0)
-            return;
-        PrintRate("Seq read", chunk, r, -1.0, -1.0);
-    }
+// One read pass over the test file, to catch a read regression.
+static void DevRead() {
+    double r = ReadRun(MiB, FixtureSize);
+    if (r >= 0.0)
+        PrintRate("Seq read", MiB, r, -1.0, -1.0);
     Print("\n");
 }
 
@@ -658,7 +653,7 @@ static void DevOverwrites() {
 // Queue-depth-1 random overwrites inside the test file, like save data.
 static void DevRandomWrites() {
     Print("Random overwrite, queue depth 1, flush at the end\n");
-    struct { u64 chunk, ops; } tests[] = {{4 * KiB, 1024}, {64 * KiB, 512}};
+    struct { u64 chunk, ops; } tests[] = {{4 * KiB, 512}, {64 * KiB, 256}};
     u64 rng = 0x9E3779B97F4A7C15ull;
     for (auto &t : tests) {
         FsFile file;
@@ -705,7 +700,7 @@ static void DevRandomWrites() {
 // One long write, reported per 64 MiB, to see whether the card slows once
 // its fast write area fills.
 static void DevSustainedWrite() {
-    constexpr u64 Total = 512 * MiB, Segment = 64 * MiB;
+    constexpr u64 Total = 256 * MiB, Segment = 32 * MiB;
     Print("Sustained write, %llu MiB new file at 8 MiB, MB/s per %llu MiB:\n ",
           (unsigned long long)(Total / MiB), (unsigned long long)(Segment / MiB));
     char p[FS_MAX_PATH] = WRITE_PATH;
@@ -749,7 +744,7 @@ static void DevSustainedWrite() {
 
 // Many small files, as an install or a save backup creates them.
 static void DevSmallFiles() {
-    constexpr int Files = 256;
+    constexpr int Files = 128;
     constexpr u64 Size = 64 * KiB;
     Print("Small files: %d x %llu KiB, create + write + flush each\n", Files,
           (unsigned long long)(Size / KiB));
@@ -793,8 +788,7 @@ static void RunBenchmarks() {
     }
     Print("Test file written in %.2f s (%.2f MB/s incl. create)\n\n", Seconds(armGetSystemTick() - start),
           FixtureSize / 1e6 / Seconds(armGetSystemTick() - start));
-    DevReads();
-    if (!Stopped()) RandomReads();
+    DevRead();
     if (!Stopped()) DevNewFileWrites();
     if (!Stopped()) DevOverwrites();
     if (!Stopped()) DevRandomWrites();
