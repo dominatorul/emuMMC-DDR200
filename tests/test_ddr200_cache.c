@@ -14,14 +14,20 @@ u8 *sdmmc_ext_reg_buffer(void) { return map_ok ? buffer : NULL; }
 u64 get_tmr_us(void) { return now; }
 
 static unsigned flushes, flush_failures, enables, failures, lost;
+static enum DdrCacheStatus status;
 void ddr_trace_cache(enum DdrCacheEvent event, u64 detail)
 {
     (void)detail;
     flushes += event == DdrCacheFlushed;
     flush_failures += event == DdrCacheFlushFailed;
-    enables += event == DdrCacheEnabled;
-    failures += event == DdrCacheFailed;
     lost += event == DdrCacheLost;
+}
+void ddr_trace_cache_status(enum DdrCacheStatus code, u32 scr, u32 detail)
+{
+    (void)scr; (void)detail;
+    status = code;
+    enables += code == DdrCacheEnabled;
+    failures += code >= DdrCacheEnableFailed;
 }
 
 /* CMD48/CMD49: one 512-byte block, argument as in the SD 6.0 spec. */
@@ -84,7 +90,7 @@ int main(void)
     /* No watchdog: never enable. */
     make_card(true);
     sd_cache_prepare_write(&card, false);
-    assert(!commands && !cache.enabled);
+    assert(!commands && !cache.enabled && status == DdrCacheNoWatchdog);
 
     /* Enable once, stay quiet until the idle deadline, then flush. */
     sd_cache_prepare_write(&card, true);
@@ -118,7 +124,7 @@ int main(void)
     reset();
     fail_from = 3;
     sd_cache_prepare_write(&card, true);
-    assert(cache.enabled && failures == 1);
+    assert(cache.enabled && failures == 1 && status == DdrCacheEnableUnconfirmed);
     fail_from = ~0u;
     sd_cache_wrote();
     assert(sd_cache_idle_due(now + CacheIdleUs) && sd_cache_flush(&card));
@@ -131,21 +137,21 @@ int main(void)
     reset();
     make_card(false);
     sd_cache_prepare_write(&card, true);
-    assert(!cache.enabled && commands == 2);
+    assert(!cache.enabled && commands == 2 && status == DdrCacheUnsupported);
     sd_cache_wrote();
     assert(!sd_cache_idle_due(~0ull));
     reset();
     make_card(true);
     card.scr.cmds = 0;
     sd_cache_prepare_write(&card, true);
-    assert(!cache.enabled && !commands);
+    assert(!cache.enabled && !commands && status == DdrCacheNoCmd48);
 
     /* A missing register buffer skips the cache. */
     reset();
     make_card(true);
     map_ok = false;
     sd_cache_prepare_write(&card, true);
-    assert(!cache.enabled && !commands);
+    assert(!cache.enabled && !commands && status == DdrCacheNoBuffer);
 
     puts("SD write cache probes, enables, flushes on idle, retries failed flushes and handles power loss");
 }

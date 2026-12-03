@@ -16,9 +16,16 @@ void ddr_trace_host(enum DdrSnapshot slot, const sdmmc_t *host);
 void ddr_trace_tuning(sdmmc_t *host, const u32 raw[4], const u32 complete[4],
                       u32 count, u32 tap, u32 width, u32 selected_tap);
 void ddr_trace_card(const u8 *status, bool selected);
-enum DdrCacheEvent { DdrCacheProbed, DdrCacheEnabled, DdrCacheFailed, DdrCacheFlushed,
-    DdrCacheFlushFailed, DdrCacheLost };
+enum DdrCacheEvent { DdrCacheFlushed, DdrCacheFlushFailed, DdrCacheLost };
 void ddr_trace_cache(enum DdrCacheEvent event, u64 detail);
+/* Why the write cache is or isn't on. The decoder relies on these values. */
+enum DdrCacheStatus { DdrCacheNoWatchdog = 1, DdrCacheNoBuffer, DdrCacheNoCmd48,
+    DdrCacheInfoFailed, DdrCacheBadInfo, DdrCacheNoExtension, DdrCachePerfFailed,
+    DdrCacheUnsupported, DdrCacheEnabled, DdrCacheEnableFailed, DdrCacheEnableUnconfirmed,
+    DdrCacheEnableIgnored };
+/* scr: sda_vsn | sda_spec3 << 4 | sda_spec4 << 5 | cmds << 8.
+   detail: extension count | performance support byte << 8 | first SFC << 16. */
+void ddr_trace_cache_status(enum DdrCacheStatus status, u32 scr, u32 detail);
 void ddr_trace_io_error(const sdmmc_t *host, u32 command, u32 blocks);
 void ddr_trace_read_recovery(const sdmmc_t *host, bool succeeded);
 void ddr_trace_sd_perf(const sdmmc_t *host, bool write, bool succeeded, bool copied,
@@ -37,10 +44,10 @@ enum DdrDropReason { DdrDropUnknown, DdrDropNoEye, DdrDropMargin, DdrDropScratch
     DdrDropProbeIo, DdrDropMismatch, DdrDropDeadline, DdrDropClockSetup, DdrDropWriteMargin,
     DdrDropDiagnostic, DdrDropWakeCheck, DdrDropSuspend, DdrDropLinkLost, DdrDropRetryLimit };
 
-/* Report slots at the end of the history. Slots 1, 4 and 12 are unused,
-   kept so the decoder's offsets stay put. */
-enum DdrDmaSample { DdrDmaPower = 0, DdrDmaWriteTotals = 2, DdrDmaMappings = 3,
-    DdrDmaHandoff = 5, DdrDmaTotals = 6, DdrDmaHost = 7, DdrDmaStream = 8,
+/* Report slots at the end of the history. Slot 12 is unused, kept so the
+   decoder's offsets stay put. */
+enum DdrDmaSample { DdrDmaPower = 0, DdrDmaCache = 1, DdrDmaWriteTotals = 2, DdrDmaMappings = 3,
+    DdrDmaCacheStatus = 4, DdrDmaHandoff = 5, DdrDmaTotals = 6, DdrDmaHost = 7, DdrDmaStream = 8,
     DdrDmaStats = 13, DdrDmaLastDrop, DdrDmaFailures, DdrDmaFailureCount = 8,
     DdrDmaSamples = DdrDmaFailures + DdrDmaFailureCount };
 

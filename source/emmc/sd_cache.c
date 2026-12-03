@@ -27,7 +27,6 @@ enum {
     CacheIdleUs = 100000,
     CacheBudgetUs = 1000000,
     PerfCacheSupport = 4,
-    PerfQueueDepth = 6,
     PerfCacheEnable = 260,
     PerfCacheFlush = 261,
     SfcPerformance = 2,
@@ -35,6 +34,7 @@ enum {
 
 static struct {
     bool probed, supported, enabled;
+    u32 detail; /* for the trace, see ddr_trace_cache_status */
     u8 fno, page;
     u16 offset;
     /* 0 when clean, else when the idle flush is due. */
@@ -58,15 +58,30 @@ static u64 begin_budget(sdmmc_t *host)
 
 static u16 le16(const u8 *p) { return p[0] | p[1] << 8; }
 
+static void report(const sdmmc_storage_t *storage, enum DdrCacheStatus status, u32 detail)
+{
+    const sd_scr_t *scr = &storage->scr;
+    ddr_trace_cache_status(status, (scr->sda_vsn & 0xf) | (scr->sda_spec3 & 1) << 4 |
+        (scr->sda_spec4 & 1) << 5 | (scr->cmds & 0xf) << 8, detail);
+}
+
 /* Find the performance extension. True when the card offers a cache. */
 static bool probe(sdmmc_storage_t *storage, u8 *buf)
 {
-    if (!storage->scr.sda_spec4 || !(storage->scr.cmds & SD_SCR_CMD48_SUPPORT) ||
-        !sd_storage_ext_reg(storage, false, ext_arg(0, 0, 0, 512), buf))
+    if (!storage->scr.sda_spec4 || !(storage->scr.cmds & SD_SCR_CMD48_SUPPORT)) {
+        report(storage, DdrCacheNoCmd48, 0);
         return false;
+    }
+    if (!sd_storage_ext_reg(storage, false, ext_arg(0, 0, 0, 512), buf)) {
+        report(storage, DdrCacheInfoFailed, 0);
+        return false;
+    }
     unsigned length = le16(buf + 2), count = buf[4], next = 16;
-    if (le16(buf) != 0 || length > 512)
+    cache.detail = count | (u32)le16(buf + 16) << 16;
+    if (le16(buf) != 0 || length > 512) {
+        report(storage, DdrCacheBadInfo, cache.detail);
         return false;
+    }
     for (unsigned i = 0; i < count && next >= 16 && next + 48 <= length; ++i) {
         const u8 *ext = buf + next;
         next = le16(ext + 40);
@@ -77,11 +92,17 @@ static bool probe(sdmmc_storage_t *storage, u8 *buf)
         cache.page = (reg >> 9) & 0xff;
         cache.fno = (reg >> 18) & 0xf;
         if (cache.offset + PerfCacheFlush >= 512 ||
-            !sd_storage_ext_reg(storage, false, ext_arg(cache.fno, cache.page, cache.offset, 8), buf))
+            !sd_storage_ext_reg(storage, false, ext_arg(cache.fno, cache.page, cache.offset, 8), buf)) {
+            report(storage, DdrCachePerfFailed, cache.detail);
             return false;
-        ddr_trace_cache(DdrCacheProbed, buf[PerfCacheSupport] | buf[PerfQueueDepth] << 8);
-        return buf[PerfCacheSupport] & 1;
+        }
+        cache.detail |= (u32)buf[PerfCacheSupport] << 8;
+        bool supported = buf[PerfCacheSupport] & 1;
+        if (!supported)
+            report(storage, DdrCacheUnsupported, cache.detail);
+        return supported;
     }
+    report(storage, DdrCacheNoExtension, cache.detail);
     return false;
 }
 
@@ -105,12 +126,17 @@ static bool read_bit(sdmmc_storage_t *storage, u8 *buf, u16 field, bool *set)
 /* can_flush: something will flush idle data (the watchdog thread runs). */
 void sd_cache_prepare_write(sdmmc_storage_t *storage, bool can_flush)
 {
-    if (!can_flush || cache.enabled || (cache.probed && !cache.supported) ||
-        !storage->ddr.ready)
+    if (cache.enabled || (cache.probed && !cache.supported) || !storage->ddr.ready)
         return;
+    if (!can_flush) {
+        report(storage, DdrCacheNoWatchdog, 0);
+        return;
+    }
     u8 *buf = sdmmc_ext_reg_buffer();
-    if (!buf)
+    if (!buf) {
+        report(storage, DdrCacheNoBuffer, 0);
         return;
+    }
     u64 old = begin_budget(storage->sdmmc);
     if (!cache.probed) {
         cache.supported = probe(storage, buf);
@@ -124,11 +150,12 @@ void sd_cache_prepare_write(sdmmc_storage_t *storage, bool can_flush)
         bool known = read_bit(storage, buf, PerfCacheEnable, &on);
         cache.enabled = on;
         if (sent && known && on) {
-            ddr_trace_cache(DdrCacheEnabled, 0);
+            report(storage, DdrCacheEnabled, cache.detail);
         } else {
             /* Don't try again until the next power cycle. */
             cache.supported = false;
-            ddr_trace_cache(DdrCacheFailed, 0);
+            report(storage, !sent ? DdrCacheEnableFailed : !known ? DdrCacheEnableUnconfirmed :
+                DdrCacheEnableIgnored, cache.detail);
         }
     }
     storage->sdmmc->deadline_us = old;

@@ -12,7 +12,7 @@ from pathlib import Path
 
 MAGIC = 0x32454641  # 'AFE2'
 TRACE_ID = 0x44445232303000
-VERSIONS = (31, 32)
+VERSIONS = (31, 32, 33)
 WAKE_FAILURE = 0xDD200066
 
 STAGES = (
@@ -39,6 +39,12 @@ DROP_REASONS = ('unspecified', 'no passing eye', 'no verified guarded pair', 've
 OPERATIONS = ('none', 'read', 'write', 'controller open', 'controller close')
 OP_PHASES = ('none', 'entering', 'waiting on SD mutex', 'waiting on NAND mutex',
              'inside operation', 'releasing mutexes')
+CACHE_STATUS = ('never probed (no SD write yet)', 'watchdog thread not running',
+                'register buffer unavailable', 'card does not advertise CMD48 (SD 6.0 extensions)',
+                'CMD48 general information read failed', 'general information header invalid',
+                'no performance enhancement extension', 'performance register read failed',
+                'card offers no cache', 'enabled', 'enable command failed',
+                'enable readback failed', 'card ignored the enable')
 STREAM_FLAGS = ((1, 'served'), (2, 'waited'), (4, 'miss'), (8, 'side'), (16, 'restart'),
                 (32, 'issued'), (64, 'skip'), (128, 'no-free-half'))
 
@@ -49,7 +55,8 @@ STREAM_SLOTS = 22
 FIXED_SLOTS = 23
 RUNTIME_SLOTS = 48 - STREAM_SLOTS - FIXED_SLOTS
 FIXED = HISTORY + (48 - FIXED_SLOTS) * 16
-SLOT_POWER, SLOT_WRITES, SLOT_MAPPINGS, SLOT_HANDOFF, SLOT_READS, SLOT_HOST = 0, 2, 3, 5, 6, 7
+SLOT_POWER, SLOT_CACHE, SLOT_WRITES, SLOT_MAPPINGS, SLOT_CACHE_STATUS = 0, 1, 2, 3, 4
+SLOT_HANDOFF, SLOT_READS, SLOT_HOST = 5, 6, 7
 SLOT_STREAM, SLOT_STATS, SLOT_DROP, SLOT_FAILURES = 8, 13, 14, 15
 
 
@@ -177,16 +184,27 @@ def print_stream(data, gprs):
         print(f'  sector {sector:>10} +{blocks:<5} {names}' + (f', waited {wait * 100} us' if wait else ''))
 
 
-def print_write_cache(data):
-    flushes, flags = struct.unpack_from('<II', data, 0x110)
-    word = u64(data, 0x118)
-    lost, failures, max_ms, total_us = word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF, word >> 24
-    if not flags:
-        print('SD write cache: not offered by the card, or no write yet')
+def print_write_cache(data, version):
+    if version == 32:
+        flushes, flags = struct.unpack_from('<II', data, 0x110)
+        state = 'enabled' if flags & 0x10000 else 'enable failed' if flags & 0x20000 else 'not probed or no cache'
+        print(f'SD write cache {state} (v32 trace has no probe detail), {flushes} flushes')
         return
-    state = 'enabled' if flags & 0x10000 else 'enable failed' if flags & 0x20000 else 'off'
-    print(f'SD write cache {state}, support byte {flags & 0xFF:#04x}, queue depth byte {(flags >> 8) & 0xFF}')
-    average = f', average {total_us / flushes / 1000:.2f} ms, longest {max_ms} ms' if flushes else ''
+    status, flush_us = slot(data, SLOT_CACHE_STATUS)[0], slot(data, SLOT_CACHE)[1]
+    flushes = slot(data, SLOT_CACHE)[0]
+    stats = slot(data, SLOT_CACHE_STATUS)[1]
+    failures, lost, max_us = stats & 0xFFFF, (stats >> 16) & 0xFFFF, stats >> 32
+    code = status & 0xFF
+    scr, detail = (status >> 8) & 0xFFF, (status >> 20) & 0xFFFFFFFF
+    text = CACHE_STATUS[code] if code < len(CACHE_STATUS) else f'status {code}'
+    print(f'SD write cache: {text}')
+    if code:
+        print(f'  SCR: SD spec {scr & 0xF}, spec3 {(scr >> 4) & 1}, spec4 {(scr >> 5) & 1}, '
+              f'CMD_SUPPORT {(scr >> 8) & 0xF:04b} (CMD48 bit 2)')
+    if code >= 6:
+        print(f'  extension registers: {detail & 0xFF} extensions, first SFC {detail >> 16:#06x}, '
+              f'performance support byte {(detail >> 8) & 0xFF:#04x}')
+    average = f', average {flush_us / flushes / 1000:.2f} ms, longest {max_us / 1000:.2f} ms' if flushes else ''
     print(f'  {flushes} flushes{average}; {failures} failed, {lost} power losses with unflushed data')
 
 
@@ -264,7 +282,7 @@ def decode(path):
     print_errors(data, gprs)
     print_rates(data, gprs)
     if version >= 32:
-        print_write_cache(data)
+        print_write_cache(data, version)
     print_stream(data, gprs)
     print_lifecycle(data, gprs)
     print_events(data, gprs)

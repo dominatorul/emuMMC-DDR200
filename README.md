@@ -79,6 +79,14 @@ they don't run DDR200 on the Switch.
 The upstream emuMMC features are unchanged: raw-partition and file-based
 emuMMC, `/Nintendo` folder redirection and exosphere-based configuration.
 
+## Testing
+
+Testers are welcome, especially with other cards and consoles. Please
+report results, crashes and anything unexpected as a
+[GitHub issue](https://github.com/dominatorul/emuMMC-DDR200/issues/new?template=test-report.md).
+Include the SDBench log, a DDR200 trace (hold **VOL+ and VOL−** for three
+seconds) and your card, console and firmware versions.
+
 ## Installing
 
 1. Download `emummc.kipm` from the
