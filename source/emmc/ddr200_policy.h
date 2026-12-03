@@ -172,6 +172,9 @@ static inline u64 ddr_retry_delay(unsigned failures)
 
 static inline bool ddr_should_upgrade(const ddr_policy_t *policy, u64 now)
 {
+#ifdef EMUMMC_FORCE_SDR104
+    return false;
+#endif
     return policy->capable && policy->ready && policy->rate != DdrRateFull &&
         policy->upgrades < DdrMaxUpgrades && now >= policy->retry_at &&
         (!policy->last_write || now - policy->last_write >= DdrCoolIdleUs) &&

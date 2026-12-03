@@ -511,6 +511,11 @@ bool sdmmc_ddr200_handoff(sdmmc_storage_t *storage)
         requested = policy->rate;
     if (requested == DdrRateUnknown)
         requested = DdrRateFull;
+#ifdef EMUMMC_FORCE_SDR104
+    /* Test build: keep Horizon's SDR104 timing behind our own transport,
+       to compare the card and this driver without DDR200. */
+    requested = DdrRateSdr104;
+#endif
     policy->rate = DdrRateSdr104;
     policy->ready = false;
     policy->blocks = policy->busy_us = 0;
