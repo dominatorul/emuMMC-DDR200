@@ -1,5 +1,16 @@
 # SDBench changelog
 
+## 1.2.1
+
+- Each run deletes test files left by earlier runs or older versions,
+  writes a fresh 512 MiB test file and checks it.
+- All test files are deleted when the run finishes or is stopped with +.
+  Only `/bench/sdbench.log` stays.
+- New overwrite-in-place test at 8 MiB, 1 MiB, 512 KiB, 64 KiB and 4 KiB.
+  It rewrites the existing test file, so no space is allocated, as with an
+  install that creates its file at full size first. The whole file is
+  verified again afterwards.
+
 ## 1.2.0
 
 - Reads and writes call `fsFileRead` and `fsFileWrite` directly, with 4 KiB

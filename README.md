@@ -6,22 +6,25 @@ SD driver.
 
 DDR200 is a vendor bus mode that transfers data on both clock edges. On the
 Switch it runs at 199.68 MHz. Horizon normally uses SDR104, which is limited
-to about 100 MB/s. This fork reads at about **142 MB/s** on a supported card.
+to about 100 MB/s. This fork reads at about **148 MB/s** on a supported card.
 
 ## Performance
 
-Measured on v1.0.0 with [SDBench 1.2.0](tools/sdbench) on a
-Samsung PRO Plus 512 GB, HOS 21.2.0. MB/s means 10^6 bytes per second.
+Measured on v1.0.1 with [SDBench 1.2.1](tools/sdbench) on a Samsung PRO Plus
+512 GB, HOS 21.2.0. MB/s means 10^6 bytes per second.
 
 | Test | Result |
 | --- | ---: |
-| Sequential read, 8 MiB to 64 KiB blocks | 138.4–141.6 MB/s |
-| Sustained read, 4 × 512 MiB at 1 MiB | 142.5–142.7 MB/s |
-| Random read, 512 KiB, queue depth 1 | 126.3 MB/s |
-| Random read, 64 KiB, queue depth 1 | 71.7 MB/s |
-| Random read, 4 KiB, queue depth 1 | 1,884 IOPS |
-| Sequential write, 8 MiB | 26.8 MB/s |
-| Data verified during the run | 1,168 MiB, 0 errors |
+| Sequential read, 8 MiB to 64 KiB blocks | 145.9–148.0 MB/s |
+| Sequential read, 16 KiB blocks | 141.2 MB/s |
+| Sequential read, 4 KiB blocks | 47.6 MB/s |
+| Sustained read, 4 × 512 MiB at 1 MiB | 147.8–147.9 MB/s |
+| Random read, 512 KiB, queue depth 1 | 128.0 MB/s |
+| Random read, 64 KiB, queue depth 1 | 75.2 MB/s |
+| Random read, 4 KiB, queue depth 1 | 1,986 IOPS |
+| Sequential write to a new file, 8 MiB | 27.2 MB/s |
+| Overwrite in place, 512 KiB | 27.7 MB/s |
+| Data verified during the run | 1,680 MiB, 0 errors |
 
 The card limits sequential reads. The driver keeps a card read running
 behind every Horizon read, so the card never waits for Horizon.
