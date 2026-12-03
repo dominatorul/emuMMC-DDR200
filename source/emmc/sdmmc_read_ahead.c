@@ -88,20 +88,24 @@ static bool map_descriptor_page(void)
         &descriptor_table, sizeof(descriptor_table), Perm_Rw);
 }
 
-static u64 window_dma(const dma_window_t *mapping, const void *base, size_t size,
-    const void *buf, u64 bytes)
+/* The device address of buf, when [buf, buf + bytes) lies inside
+   [base, base + size). `mapped` is where the mapping starts, which is not
+   always `base`: the register buffer sits 0x800 into its page. */
+static u64 window_dma(const dma_window_t *mapping, const void *mapped, const void *base,
+    size_t size, const void *buf, u64 bytes)
 {
     uintptr_t offset = (uintptr_t)buf - (uintptr_t)base;
     if (!mapping->dma || !bytes || offset >= size || bytes > size - offset)
         return 0;
-    return mapping->dma + offset;
+    return mapping->dma + ((uintptr_t)buf - (uintptr_t)mapped);
 }
 
 u64 sdmmc_private_dma(const void *buf, u64 bytes)
 {
-    u64 dma = window_dma(&read_ahead.mapping, read_window.data, ReadAheadBytes, buf, bytes);
-    return dma ? dma : window_dma(&descriptor_mapping, descriptor_table.page + ExtRegOffset,
-        512, buf, bytes);
+    u64 dma = window_dma(&read_ahead.mapping, &read_window, read_window.data, ReadAheadBytes,
+        buf, bytes);
+    return dma ? dma : window_dma(&descriptor_mapping, &descriptor_table,
+        descriptor_table.page + ExtRegOffset, 512, buf, bytes);
 }
 
 u8 *sdmmc_ext_reg_buffer(void)

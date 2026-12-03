@@ -18,8 +18,27 @@ static u32 written_lo, written_hi;
 
 u64 get_tmr_us(void) { return time_us += 5; }
 bool sdmmc_get_sd_inserted(void) { return true; }
+/* The device address each mapping got, by the CPU address it starts at. */
+static struct { u64 address, dma; } mappings[4];
 Result svcMapDeviceAddressSpaceAligned(Handle das, Handle process, u64 address, u64 size, u64 dma, u32 perm)
-{ (void)das; (void)process; (void)address; (void)size; (void)dma; (void)perm; return 0; }
+{
+    (void)das; (void)process; (void)size; (void)perm;
+    for (unsigned i = 0; i < 4; ++i)
+        if (!mappings[i].address) {
+            mappings[i].address = address;
+            mappings[i].dma = dma;
+            break;
+        }
+    return 0;
+}
+static u64 device_address(const void *cpu)
+{
+    for (unsigned i = 0; i < 4; ++i)
+        if (mappings[i].address && (uintptr_t)cpu >= mappings[i].address &&
+            (uintptr_t)cpu - mappings[i].address < 0x400000)
+            return mappings[i].dma + ((uintptr_t)cpu - mappings[i].address);
+    return 0;
+}
 Result svcUnmapDeviceAddressSpace(Handle das, Handle process, u64 address, u64 size, u64 dma)
 { (void)das; (void)process; (void)address; (void)size; (void)dma; return 0; }
 void armDCacheFlush(void *addr, size_t size) { (void)addr; (void)size; }
@@ -118,6 +137,17 @@ static void fs_read(u32 sector, u32 count)
 
 int main(void)
 {
+    /* The extension register buffer DMAs to its own bytes, 0x800 into the
+       descriptor page, never over the descriptors. */
+    static volatile Handle das = 0x1234;
+    sdmmc_das_handle = &das;
+    u8 *ext = sdmmc_ext_reg_buffer();
+    assert(ext == descriptor_table.page + ExtRegOffset);
+    assert(sdmmc_private_dma(ext, 512) == device_address(ext));
+    assert(sdmmc_private_dma(ext + 8, 8) == device_address(ext + 8));
+    assert(!sdmmc_private_dma(ext, 513) && !sdmmc_private_dma(descriptor_table.page, 512));
+    sdmmc_das_handle = NULL;
+
     /* Sequential 512 KiB reads: after run-in, every call is served from
        the stream and one read is always in flight on return. */
     for (u32 s = 0; s < 48 * 1024; s += 1024)
