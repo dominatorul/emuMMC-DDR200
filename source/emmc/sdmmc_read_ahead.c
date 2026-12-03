@@ -53,7 +53,6 @@ static bool map_window(dma_window_t *mapping, Handle das, void *buffer, size_t b
         ddr_trace_read_ahead_map(rc);
         if (mapping == &descriptor_mapping) {
             ddr_trace_descriptor_mapping(false, das, rc);
-            ddr_trace_wake(WakeMap, das, rc);
         }
         if (!rc) {
             mapping->das = das;
@@ -71,12 +70,8 @@ static void unmap_window(dma_window_t *mapping, void *buffer, size_t bytes)
         return;
     Result rc = svcUnmapDeviceAddressSpace(mapping->das, current_process, (uintptr_t)buffer,
         bytes, mapping->dma);
-    if (mapping == &descriptor_mapping) {
+    if (mapping == &descriptor_mapping)
         ddr_trace_descriptor_mapping(true, mapping->das, rc);
-        ddr_trace_wake(WakeRetire, 1, rc);
-    }
-    else
-        ddr_trace_wake(WakeRetire, 0, rc);
     mapping->dma = 0;
     mapping->failed = rc != 0;
     if (!rc)

@@ -12,10 +12,9 @@
 
 enum {
     HistoryCount = 48,
-    WakeCount = 22,
-    MatrixCount = 0,
+    StreamCount = 22,   /* two reads per slot */
     DmaCount = DdrDmaSamples,
-    RuntimeCount = HistoryCount - MatrixCount - DmaCount - WakeCount
+    RuntimeCount = HistoryCount - DmaCount - StreamCount
 };
 typedef struct {
     _Atomic u64 timing;
@@ -23,16 +22,14 @@ typedef struct {
 } sweep_event_t;
 
 static sweep_event_t history[HistoryCount];
-static _Atomic u32 wake_events;
-static _Atomic u32 first_wake_failure;
-/* Stream builds use the wake history slots for the last 44 SD reads. */
+/* The last 44 SD reads the hook saw. */
 static _Atomic u32 stream_requests;
 void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us)
 {
     /* Keep the ring for data reads; small side reads would flush it. */
     if (flags & DdrStreamSide)
         return;
-    unsigned index = stream_requests++ % (WakeCount * 2);
+    unsigned index = stream_requests++ % (StreamCount * 2);
     sweep_event_t *entry = &history[RuntimeCount + index / 2];
     u64 value = ((u64)sector << 32) | ((u64)MIN(blocks, 0xffffu) << 16) | ((u64)flags << 8) |
         MIN(wait_us / 100, 255u);
@@ -44,42 +41,16 @@ void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us)
 
 void ddr_trace_stream(enum DdrStreamStat stat, u64 value)
 {
-    sweep_event_t *slot = &history[HistoryCount - DmaCount + DdrDmaRefusals + stat / 2];
+    sweep_event_t *slot = &history[HistoryCount - DmaCount + DdrDmaStream + stat / 2];
     if (stat & 1)
         slot->settings += value;
     else
         slot->timing += value;
 }
 
-void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result)
-{
-    (void)step; (void)detail; (void)result;
-    return;
-    if (step == WakeSuspend)
-        first_wake_failure = 0;
-    if (step == WakeFirstFailure && first_wake_failure)
-        return;
-    sweep_event_t *entry = &history[RuntimeCount + wake_events % WakeCount];
-    entry->timing = (get_tmr_us() & 0x00ffffffffffffffull) | ((u64)step << 56);
-    entry->settings = ((u64)detail << 32) | result;
-    ++wake_events;
-    if (step == WakeFirstFailure)
-        first_wake_failure = wake_events;
-}
-
-void ddr_trace_wake_host(const sdmmc_t *host)
-{
-    bool live = host->regs && clock_sdmmc_is_not_reset_and_enabled(SDMMC_1);
-    ddr_trace_wake(WakeHost, live ? ((u32)host->regs->hostctl << 16) | host->regs->hostctl2 : 0,
-        (live ? ((u32)host->regs->clkcon << 16) | 1 : 0) |
-        (gpio_get_pin_state(GPIO_PORT_E, GPIO_PIN_4) << 1));
-    ddr_trace_wake(WakePower, CLOCK(CLK_RST_CONTROLLER_CLK_SOURCE_SDMMC1),
-        PINMUX_AUX(PINMUX_AUX_DMIC3_CLK));
-    ddr_trace_wake(WakePll, CLOCK(CLK_RST_CONTROLLER_PLLC4_BASE), CLOCK(CLK_RST_CONTROLLER_PLLC4_MISC));
-}
 static u64 trace_started;
-static _Atomic u32 runtime_events, matrix_events;
-static _Atomic u32 reads, writes, reasserts, io_errors, ready_khz;
+static _Atomic u32 runtime_events;
+static _Atomic u32 reasserts, io_errors, ready_khz;
 static _Atomic u32 boot_power_recoveries, waiting_native;
 static _Atomic u32 verify_attempts, verify_passed, verify_pair;
 static _Atomic u32 recovery_attempts, recovery_passed;
@@ -87,22 +58,14 @@ static _Atomic u32 hygiene_attempts, hygiene_passed, hygiene_last;
 static _Atomic u32 function_status;
 static _Atomic u64 checkpoint, functions, ladder, bytes_since_reassert;
 static _Atomic u64 first_failure[2], last_failure[2];
-static _Atomic u64 sd_stats[2][2], fs_stats[2][2], matrix_stats[2][2];
+static _Atomic u64 sd_stats[2][2], fs_stats[2][2];
 static _Atomic u64 large_read_blocks, large_read_us, large_read_dma_us, large_read_copied;
 static _Atomic u32 large_read_commands, large_read_restarts, largest_read, write_errors;
 static _Atomic u32 largest_fs_read, read_ahead_blocks, map_attempts, map_result;
 static _Atomic u32 read_ahead_fills[2];
-static _Atomic u64 matrix_status;
 static _Atomic u64 bus_registers, clock_registers;
 static _Atomic u64 native_before, native_after;
 static _Atomic u32 sampled_rate;
-
-void ddr_trace_pad_recalibration(ddr_eye_t before, ddr_eye_t after, bool used_fallback)
-{
-    (void)before;
-    (void)after;
-    (void)used_fallback;
-}
 
 void ddr_trace_stage(enum DdrStage stage, u32 detail)
 {
@@ -129,19 +92,14 @@ static void record_event(u8 kind, u32 khz, ddr_eye_t eye, unsigned tap, u8 drive
 {
     if (!trace_started)
         trace_started = time;
-    bool experimental = kind >= DdrSweepNoise;
-    _Atomic u32 *count = experimental ? &matrix_events : &runtime_events;
-    unsigned capacity = experimental ? MatrixCount : RuntimeCount;
-    if (!capacity)
-        return;
-    unsigned index = *count % capacity + (experimental ? RuntimeCount : 0);
+    unsigned index = runtime_events % RuntimeCount;
     u64 elapsed = MIN(time - trace_started, 0xffffffffull);
     u64 bytes = MIN(bytes_since_reassert, 0xffffffffull);
     history[index].timing = elapsed | (bytes << 32);
     history[index].settings = (khz / 10) | ((u64)MIN(reasserts, 255u) << 16) |
         ((u64)kind << 24) | ((u64)eye.left << 32) | ((u64)eye.right << 40) |
         ((u64)(tap < DdrTapCount ? tap : 255) << 48) | ((u64)drive << 56);
-    ++*count;
+    ++runtime_events;
 }
 
 void ddr_trace_policy_sweep(const sdmmc_t *host, ddr_eye_t eye, unsigned tap, u8 kind, u8 drive, u64 started)
@@ -227,14 +185,6 @@ void ddr_trace_cache(enum DdrCacheEvent event, u64 detail)
         ++cache_lost;
         break;
     }
-}
-
-void ddr_trace_io(bool write)
-{
-    if (write)
-        ++writes;
-    else
-        ++reads;
 }
 
 void ddr_trace_sdma_restart(bool handoff)
@@ -398,9 +348,10 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
     ctx->report_identifier = get_tmr_us();
     ctx->gprs[0] = 0x4444523230300020ull;
     ctx->gprs[1] = checkpoint;
-    ctx->gprs[2] = ((u64)reads << 32) | writes;
-    ctx->gprs[3] = ((u64)reasserts << 32) | runtime_events;
-    ctx->gprs[4] = ((u64)matrix_events << 32) | MatrixCount;
+    ctx->gprs[2] = ((u64)large_read_commands << 32) | large_read_restarts;
+    ctx->gprs[3] = ((u64)MIN(stream_requests, 0xffffu) << 48) | ((u64)reasserts << 32) | runtime_events;
+    ctx->gprs[4] = ((u64)MIN(read_ahead_fills[0], 0xffffu) << 48) |
+                   ((u64)MIN(read_ahead_fills[1], 0xffffu) << 32);
     ctx->gprs[5] = functions;
     ctx->gprs[6] = ((u64)io_errors << 32) | ready_khz;
     ctx->gprs[7] = last_failure[1];
@@ -415,21 +366,14 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
         ctx->gprs[15 + i * 2] = sd_stats[i][1];
         ctx->gprs[18 + i * 2] = fs_stats[i][0];
         ctx->gprs[19 + i * 2] = fs_stats[i][1];
-        ctx->gprs[22 + i] = ((u64)MIN(matrix_stats[i][1], 0xffffffffull) << 32) | matrix_stats[i][0];
     }
     ctx->gprs[22] = (MIN(large_read_us, 0xffffffffull) << 32) | MIN(large_read_blocks, 0xffffffffull);
     ctx->gprs[23] = (MIN(large_read_dma_us, 0xffffffffull) << 32) | MIN(large_read_copied, 0xffffffffull);
     ddr_watchdog_report(&ctx->gprs[24]);
     ctx->gprs[28] = bus_registers;
     ctx->gprs[29] = clock_registers;
-    ctx->gprs[30] = ladder | ((u64)function_status << 32);
-    ctx->gprs[31] = matrix_status;
-    ctx->gprs[2] = ((u64)large_read_commands << 32) | large_read_restarts;
-    ctx->gprs[30] |= (u64)MIN(write_errors, 0xffffu) << 48;
-    ctx->gprs[31] = largest_read;
-    ctx->gprs[4] = ((u64)MIN(read_ahead_fills[0], 0xffffu) << 48) |
-                  ((u64)MIN(read_ahead_fills[1], 0xffffu) << 32);
-    ctx->gprs[31] |= (u64)largest_fs_read << 32;
+    ctx->gprs[30] = ladder | ((u64)function_status << 32) | ((u64)MIN(write_errors, 0xffffu) << 48);
+    ctx->gprs[31] = ((u64)largest_fs_read << 32) | largest_read;
     ctx->pstate = map_attempts;
     ctx->far = ((u64)map_result << 32) | read_ahead_blocks;
     ctx->pc = ((u64)cache_flags << 32) | cache_flushes;
@@ -446,8 +390,6 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
         data[i][1] = history[i].settings;
     }
     data[HistoryCount - DmaCount + DdrDmaStats][1] = io_errors;
-    ctx->gprs[3] |= (u64)MIN(stream_requests, 0xffffu) << 48;
-    ctx->gprs[13] |= (u64)MIN(first_wake_failure, 0xffffu) << 48;
     _Static_assert(sizeof(data) == sizeof(ctx->stack_trace) + sizeof(ctx->stack_dump) + sizeof(ctx->tls),
         "sweep trace capacity");
     memcpy(ctx->stack_trace, data, sizeof(ctx->stack_trace));

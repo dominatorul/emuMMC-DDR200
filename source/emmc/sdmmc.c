@@ -373,14 +373,11 @@ bool sdmmc_storage_read_finish(sdmmc_storage_t *storage, u32 *done)
 static int wake_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 count, void *buf, u32 write)
 {
     sdmmc_t *host = storage->sdmmc;
-    bool first = host->wake_commands-- == 8;
+    --host->wake_commands;
     *done = 0;
     bool ok = storage_transfer_once(storage, done, sector, count, buf, write);
-    if (first || !ok)
-        ddr_trace_wake(WakeCommand, host->dma_progress.mode | (write << 8), ok ? 0 : (host->command_irq ? host->command_irq : host->command_failure));
     if (ok)
         return 1;
-    ddr_trace_wake(WakeFirstFailure, host->command_failure, host->command_irq);
     /* A data CRC error needs timing recovery. A launched write can
        already have modified the card, so the DMA retries cannot replay it. */
     if ((host->command_irq >> 16) & SDHCI_ERR_INT_DATA_CRC)
@@ -391,14 +388,12 @@ static int wake_transfer(sdmmc_storage_t *storage, u32 *done, u32 sector, u32 co
             break;
         bool sdma = retry != 0;
         if (!sdma && sdmmc_adma2_supported(host) && !sdmmc_adma_remap()) {
-            ddr_trace_wake(WakeRetry, SdmmcDmaAdma2, DdrCommandDmaSetup);
             continue;
         }
         *done = 0;
         host->wake_sdma = sdma;
         ok = storage_transfer_once(storage, done, sector, count, buf, write);
         host->wake_sdma = false;
-        ddr_trace_wake(WakeRetry, host->dma_progress.mode, ok ? 0 : host->command_failure);
         if (ok)
             return 1;
     }
@@ -427,7 +422,6 @@ static int _sdmmc_storage_readwrite(sdmmc_storage_t *storage, u32 sector, u32 nu
 	while (num_sectors) {
 		if (sd && !sdmmc_ddr200_before_io(storage, sector, is_write)) {
             if (host->wake_commands) {
-                ddr_trace_wake(WakeFailed, WakeCommand, host->command_failure);
                 fatal_abort(Fatal_DdrWake);
             }
             return 0;
@@ -1078,9 +1072,6 @@ int sdmmc_sd_switch(sdmmc_storage_t *storage, u8 *status, u32 argument)
 	bool ok = sdmmc_execute_cmd(storage->sdmmc, &cmd, &req, NULL) &&
 		sdmmc_get_rsp(storage->sdmmc, &response, sizeof(response), SDMMC_RSP_TYPE_1) &&
 		_sdmmc_storage_check_result(response);
-	if (storage->sdmmc->handoff_sdma)
-		ddr_trace_wake(WakeCmd6, argument, ((u32)storage->sdmmc->dma_progress.mode << 30) |
-			(ok ? 0 : (storage->sdmmc->command_irq & 0x3fffffffu) | 1));
 	return ok;
 }
 

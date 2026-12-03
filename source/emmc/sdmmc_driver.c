@@ -836,15 +836,9 @@ u32 sdmmc_scan_ddr200(sdmmc_t *sdmmc, u32 first, u32 end, u32 raw[4], u32 comple
 
 static int _sdmmc_tuning_execute_ddr200(sdmmc_t *sdmmc, u32 cmd)
 {
-	static bool first = true;
 	if (cmd != MMC_SEND_TUNING_BLOCK)
 		return 0;
 	ddr_trace_stage(DdrSweep, sdmmc->divisor);
-	if (first) {
-		ddr_trace_host(DdrInitialTune, sdmmc);
-		first = false;
-	}
-	ddr_trace_host(DdrLatestTune, sdmmc);
 	sdmmc_manual_tuning_t tuning = {.num_iter = 128};
 	tuning.iter_done = sdmmc_scan_ddr200(sdmmc, 0, tuning.num_iter, tuning.raw, tuning.result);
 	return _sdmmc_manual_tuning_set_tap(sdmmc, &tuning);

@@ -6,9 +6,6 @@
 #define armGetTls() ((void *)0)
 #include "../source/emuMMC/emummc.c"
 
-void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result)
-{ (void)step; (void)detail; (void)result; }
-void ddr_trace_wake_host(const sdmmc_t *host) { (void)host; }
 void sdmmc_read_ahead_quiesce(void) {}
 void svcSleepThread(s64 ns) { (void)ns; assert(false); }
 

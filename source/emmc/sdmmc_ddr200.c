@@ -239,7 +239,6 @@ static ddr_eye_t scan_after_pad_calibration(sdmmc_storage_t *storage, ddr_eye_t 
         eye.left = MAX(eye.left, confirmed.left);
         eye.right = MIN(eye.right, confirmed.right);
     }
-    ddr_trace_pad_recalibration(before, eye, storage->sdmmc->autocal_fallback);
     return eye;
 }
 
@@ -277,20 +276,16 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
     }
     bool recalibrated = false;
     unsigned baseline_width = ddr_eye_width(eye);
-    if (rate == DdrRateFull && (kind == DdrSweepTrack || kind == DdrSweepRecovery) &&
+    if (rate == DdrRateFull && kind == DdrSweepRecovery &&
         !policy->narrow_recalibrated && !host->handoff_sdma && !host->wake_pending && !host->wake_commands &&
         baseline_width >= 2 * DdrNarrowMargin + 1 && baseline_width < SDMMC_SAMPLE_WIN_SIZE_MIN &&
         sdmmc_recalibrate_ddr200_pads(host)) {
         policy->narrow_recalibrated = recalibrated = true;
         eye = scan_after_pad_calibration(storage, eye);
     }
-    ddr_eye_t previous = history->eyes[0];
-    bool had_eye = history->count != 0;
     if (ddr_eye_width(eye))
         ddr_remember_eye(history, eye);
 
-    u32 prior_tap = tap_readback(host);
-    bool tracking = kind == DdrSweepTrack && !clock_changed;
     bool runtime_full = rate == DdrRateFull && kind != DdrSweepInitial;
     unsigned width = ddr_eye_width(eye);
     policy->tune_eye = eye;
@@ -298,16 +293,7 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
     bool narrow = runtime_full && width >= 2 * DdrNarrowMargin + 1 && width < 2 * DdrTapMargin + 1;
     unsigned guard = narrow ? DdrNarrowMargin : DdrTapMargin;
     unsigned applied = SDMMC_INVALID_TAP;
-    bool verified_narrow = policy->ready && policy->narrow && had_eye &&
-        previous.left == eye.left && previous.right == eye.right &&
-        prior_tap == policy->narrow_verified_tap &&
-        started - policy->narrow_verified_at < DdrNarrowVerifyUs;
-    bool reuse = tracking && !recalibrated && (!narrow || verified_narrow) && width >= 2 * guard + 1 &&
-        prior_tap >= eye.left + guard && prior_tap <= eye.right - guard &&
-        (!had_eye || previous.right < eye.right + 3u);
-    if (reuse) {
-        applied = prior_tap;
-    } else if (width >= (kind == DdrSweepInitial ? SDMMC_SAMPLE_WIN_SIZE_MIN : DdrRuntimeWidth)) {
+    if (width >= (kind == DdrSweepInitial ? SDMMC_SAMPLE_WIN_SIZE_MIN : DdrRuntimeWidth)) {
         u32 tried[4] = {0};
         if (failed)
             memcpy(tried, failed, sizeof(tried));
@@ -334,10 +320,6 @@ static bool train_link(sdmmc_storage_t *storage, enum DdrRate rate, u8 kind, boo
                 break;
             }
         }
-    }
-    if (narrow && applied != SDMMC_INVALID_TAP && !reuse) {
-        policy->narrow_verified_tap = applied;
-        policy->narrow_verified_at = get_tmr_us();
     }
     ddr_trace_policy_sweep(host, eye, applied, kind, policy->drive, started);
     policy->ready = applied != SDMMC_INVALID_TAP;
@@ -495,7 +477,6 @@ static bool train_retained_ddr(sdmmc_storage_t *storage, enum DdrRate rate)
     storage->ddr.rate = ready ? rate : DdrRateUnknown;
     bool verified = ready && train(storage, rate, DdrSweepHandoff, true, 0, -1);
     host->deadline_us = old;
-    ddr_trace_wake(WakeRetained, rate, (clock ? 1 : 0) | (ready ? 2 : 0) | (verified ? 4 : 0));
     return verified;
 }
 

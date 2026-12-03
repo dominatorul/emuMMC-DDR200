@@ -88,17 +88,10 @@ void sdmmc_set_ddr200_tap(sdmmc_t *h, u32 tap) { (void)h; (void)tap; assert(fals
 void ddr_trace_read_ahead(u32 blocks) { (void)blocks; }
 void ddr_trace_read_ahead_map(Result r) { assert(!r); }
 void ddr_trace_read_ahead_fill(bool ok) { (void)ok; }
-void ddr_trace_batch_refused(enum DdrBatchRefusal r) { (void)r; }
-void ddr_trace_batch_seq(u32 blocks, bool hit) { (void)blocks; (void)hit; }
 void ddr_trace_stream(enum DdrStreamStat stat, u64 value) { (void)stat; (void)value; }
 void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us)
 { (void)sector; (void)blocks; (void)flags; (void)wait_us; }
 void ddr_trace_descriptor_mapping(bool unmap, u32 handle, Result result) { (void)unmap; (void)handle; (void)result; }
-void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result) { (void)step; (void)detail; (void)result; }
-void ddr_trace_dma_begin(void) {}
-void ddr_trace_dma_sample(enum DdrDmaSample sample, const sdmmc_t *target, ddr_eye_t eye,
-    u64 elapsed, u32 blocks, u32 resumes, enum DdrDmaResult result)
-{ (void)sample; (void)target; (void)eye; (void)elapsed; (void)blocks; (void)resumes; (void)result; }
 volatile Handle *sdmmc_das_handle;
 
 static t210_sdmmc_t regs = {.hcver = 3, .capareg = SDHCI_CAN_ADMA2,

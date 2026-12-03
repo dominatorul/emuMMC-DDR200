@@ -11,7 +11,6 @@ enum {
     DdrTapMargin = 3,
     DdrNarrowMargin = 2,
     DdrVerifyBlocks = 512,
-    DdrNarrowVerifyUs = 2000000,
     DdrCoolIdleUs = 5000000,
     DdrCoolBlocks = 256 * 1024,
     DdrMaxUpgrades = 6,
@@ -37,13 +36,11 @@ typedef struct {
     u16 drive_support;
     u16 power_support;
     u8 power;
-    u8 narrow_verified_tap;
     u32 blocks;
     u32 busy_us;
     u64 last_io;
     u64 last_write;
     u64 retry_at;
-    u64 narrow_verified_at;
     bool narrow_pair, narrow_recalibrated;
     u8 tune_failure, tune_probes;
     ddr_eye_t tune_eye;

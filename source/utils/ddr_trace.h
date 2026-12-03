@@ -3,7 +3,7 @@
 #include "fatal.h"
 #include "../emmc/sdmmc_driver.h"
 
-enum DdrSnapshot { DdrInitialTune, DdrLatestTune, DdrBeforeOpen, DdrAfterOpen, DdrReassert, DdrSnapshotCount };
+enum DdrSnapshot { DdrBeforeOpen = 2, DdrAfterOpen, DdrReassert };
 enum DdrStage { DdrBoot, DdrInit, DdrReady, DdrNativeOpen, DdrCheckState,
     DdrReadFunctions, DdrCheckFunction, DdrSetFunction, DdrSetClock, DdrSweep,
     DdrCheckStatus, DdrRead, DdrWrite, DdrSetSdr12, DdrDma, DdrNativePower,
@@ -16,7 +16,6 @@ void ddr_trace_host(enum DdrSnapshot slot, const sdmmc_t *host);
 void ddr_trace_tuning(sdmmc_t *host, const u32 raw[4], const u32 complete[4],
                       u32 count, u32 tap, u32 width, u32 selected_tap);
 void ddr_trace_card(const u8 *status, bool selected);
-void ddr_trace_io(bool write);
 enum DdrCacheEvent { DdrCacheProbed, DdrCacheEnabled, DdrCacheFailed, DdrCacheFlushed,
     DdrCacheFlushFailed, DdrCacheLost };
 void ddr_trace_cache(enum DdrCacheEvent event, u64 detail);
@@ -34,25 +33,19 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx);
 
 #include "../emmc/ddr200_policy.h"
 
-enum DdrBatchRefusal { DdrBatchEye, DdrBatchTapPair, DdrBatchRunIn, DdrBatchSmall,
-    DdrBatchNonAdjacent, DdrBatchStale, DdrBatchUnavailable, DdrBatchWindow, DdrBatchRefusals };
 enum DdrDropReason { DdrDropUnknown, DdrDropNoEye, DdrDropMargin, DdrDropScratch,
     DdrDropProbeIo, DdrDropMismatch, DdrDropDeadline, DdrDropClockSetup, DdrDropWriteMargin,
     DdrDropDiagnostic, DdrDropWakeCheck, DdrDropSuspend, DdrDropLinkLost, DdrDropRetryLimit };
 
-enum DdrDmaSample { DdrDmaPower, DdrDmaBaseline, DdrDmaWriteTotals,
-    DdrDmaMappings, DdrDmaAlternate, DdrDmaHandoff, DdrDmaTotals, DdrDmaHost,
-    DdrDmaRefusals, DdrDmaSequential = 12,
-    DdrDmaStats, DdrDmaLastDrop, DdrDmaFailures, DdrDmaFailureCount = 8,
+/* Report slots at the end of the history. Slots 1, 4 and 12 are unused,
+   kept so the decoder's offsets stay put. */
+enum DdrDmaSample { DdrDmaPower = 0, DdrDmaWriteTotals = 2, DdrDmaMappings = 3,
+    DdrDmaHandoff = 5, DdrDmaTotals = 6, DdrDmaHost = 7, DdrDmaStream = 8,
+    DdrDmaStats = 13, DdrDmaLastDrop, DdrDmaFailures, DdrDmaFailureCount = 8,
     DdrDmaSamples = DdrDmaFailures + DdrDmaFailureCount };
-enum DdrDmaResult { DdrDmaOk = 1, DdrDmaFailed, DdrDmaMismatch };
 
 void ddr_trace_sdma_restart(bool handoff);
 void ddr_trace_handoff_sdma(void);
-enum DdrWakeStep { WakeSuspend, WakeCmd6, WakeRetire, WakeClose, WakeOpen, WakeHost, WakePower,
-    WakeReassert, WakeMap, WakeCommand, WakeRetry, WakeFailed, WakeFirstFailure, WakePll, WakeRetained };
-void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result);
-void ddr_trace_wake_host(const sdmmc_t *host);
 void ddr_trace_descriptor_mapping(bool unmap, u32 das, Result result);
 enum DdrStreamStat { DdrStreamRestarts, DdrStreamWaits, DdrStreamWaitUs, DdrStreamUnusedBlocks,
     DdrStreamNoFreeHalf, DdrStreamMisses, DdrStreamMissBlocks, DdrStreamSideReads, DdrStreamStats };
@@ -62,17 +55,11 @@ void ddr_trace_stream(enum DdrStreamStat stat, u64 value);
 void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us);
 void ddr_trace_clock_drop(enum DdrRate from, enum DdrRate to, enum DdrDropReason reason,
     u8 probes, ddr_eye_t eye);
-void ddr_trace_pad_recalibration(ddr_eye_t before, ddr_eye_t after, bool used_fallback);
 
+/* Event kinds in the report; the decoder relies on these values. */
 enum DdrSweepKind {
-    DdrSweepInitial, DdrSweepHandoff, DdrSweepTrack, DdrSweepRecovery, DdrSweepUpgrade, DdrSweepLadder,
-    DdrSweepPower, DdrSweepClockDrop,
-    DdrSweepNoise = 16, DdrSweepGated, DdrSweepFree,
-    DdrSweepSettle0, DdrSweepSettle10, DdrSweepSettle100,
-    DdrSweepLoad, DdrSweepIdle, DdrSweepDrive, DdrSweepSettleStart,
-};
-enum DdrMatrixStage {
-    DdrMatrixPending, DdrMatrixRunning, DdrMatrixComplete, DdrMatrixSkipped, DdrMatrixInterrupted,
+    DdrSweepInitial = 0, DdrSweepHandoff = 1, DdrSweepRecovery = 3, DdrSweepUpgrade = 4,
+    DdrSweepLadder = 5, DdrSweepPower = 6, DdrSweepClockDrop = 7,
 };
 enum DdrPowerEvent {
     DdrPowerClosing, DdrPowerHandback, DdrPowerClosed, DdrPowerOpened, DdrPowerReasserted,

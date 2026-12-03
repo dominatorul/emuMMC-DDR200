@@ -144,15 +144,12 @@ static bool _ddr200_reassert(int mmc_id)
     clock_sdmmc_invalidate_clock_source(SDMMC_1);
     bool resuming = sd_storage.ddr.resume_rate != DdrRateUnknown;
     bool wake = resuming || sd_sdmmc.wake_pending || native_ddr_verified;
-    if (wake && !sd_sdmmc.wake_pending)
-        ddr_trace_wake_host(&sd_sdmmc);
     if (resuming)
         ddr_trace_power(DdrPowerReasserting, true);
     bool ready = sdmmc_ddr200_handoff(&sd_storage);
     wait_for_native = !ready;
     native_ddr_verified |= ready;
     if (wake) {
-        ddr_trace_wake(WakeReassert, sd_storage.ddr.rate, !ready);
         if (!ready)
             fatal_abort(Fatal_DdrWake);
         sd_sdmmc.wake_pending = false;
@@ -554,8 +551,6 @@ static uint64_t controller_open(int mmc_id)
         /* Horizon's open resets the card, which turns its cache off. */
         sd_cache_power_lost();
         if (sd_sdmmc.wake_pending) {
-            ddr_trace_wake(WakeOpen, 0, result);
-            ddr_trace_wake_host(&sd_sdmmc);
             if (result)
                 fatal_abort(Fatal_DdrWake);
         }
@@ -605,7 +600,6 @@ static uint64_t controller_close(int mmc_id)
                 ddr_trace_power(DdrPowerClosing, true);
                 sd_sdmmc.wake_commands = 0;
                 sd_sdmmc.wake_pending = true;
-                ddr_trace_wake(WakeSuspend, 0, 0);
                 if (_ddr200_power_ready() && sd_storage.ddr.ready)
                     sd_cache_flush(&sd_storage);
                 bool standard = !sd_storage.ddr.capable ||
@@ -615,7 +609,6 @@ static uint64_t controller_close(int mmc_id)
                    command, before Horizon can close the address space. */
                 sdmmc_reset_private_dma();
                 if (!standard) {
-                    ddr_trace_wake(WakeFailed, WakeSuspend, 1);
                     fatal_abort(Fatal_DdrWake);
                 }
             }
@@ -632,7 +625,6 @@ static uint64_t controller_close(int mmc_id)
                 sd_cache_power_lost();
                 ddr_trace_stage(DdrNativeClose, result);
                 ddr_trace_power(DdrPowerClosed, !result);
-                ddr_trace_wake(WakeClose, 0, result);
                 if (result)
                     fatal_abort(Fatal_DdrWake);
                 mutex_unlock_handler(FS_SDMMC_EMMC);
@@ -665,8 +657,6 @@ static bool _sdmmc_prepare_io(int mmc_id, sdmmc_accessor_t *accessor)
             (wait_for_native && (!native_sd_opened || !_ddr200_power_ready()));
         if (!pending || get_tmr_us() >= deadline) {
             if (sd_sdmmc.wake_pending) {
-                ddr_trace_wake_host(&sd_sdmmc);
-                ddr_trace_wake(WakeFailed, WakeReassert, pending ? 2 : 1);
                 fatal_abort(Fatal_DdrWake);
             }
             return false;
@@ -707,7 +697,6 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
             // Call hekates driver.
             if (emummc_read_write_inner(buf, sector, num_sectors, false))
             {
-                ddr_trace_io(false);
                 mutex_unlock_handler(mmc_id);
                 return 0;
             }
@@ -723,7 +712,6 @@ static uint64_t controller_read(void *buf, uint64_t bufSize, int mmc_id, unsigne
             if (streamable ? sdmmc_stream_read(&sd_storage, *sdmmc_das_handle, sector, num_sectors, buf) :
                 sdmmc_storage_read(&sd_storage, sector, num_sectors, buf))
             {
-                ddr_trace_io(false);
                 mutex_unlock_handler(mmc_id);
                 return 0;
             }
@@ -760,8 +748,6 @@ static uint64_t controller_write(int mmc_id, unsigned int sector, unsigned int n
         sd_cache_wrote();
         if (nand && !sd_cache_flush(&sd_storage))
             ok = false;
-        if (ok)
-            ddr_trace_io(true);
     }
     mutex_unlock_handler(mmc_id);
     return ok ? 0 : FS_READ_WRITE_ERROR;
