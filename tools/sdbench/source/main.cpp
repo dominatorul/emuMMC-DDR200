@@ -21,15 +21,23 @@
 #include <cstring>
 #include <ctime>
 
-#define VERSION "1.2.1"
 #define BENCH_DIR "/bench"
 #define FIXTURE_PATH "/bench/fixture_v2.bin"
 #define WRITE_PATH "/bench/write_test.bin"
 #define OLD_FIXTURE_PATH "/bench/read_fixture.bin"
-#define LOG_PATH "sdmc:/bench/sdbench.log"
+#define FILES_DIR "/bench/dev_files"
 
 constexpr u64 KiB = 1024, MiB = 1024 * KiB;
+#ifdef SDBENCH_DEV
+// Developer build: a short read check, then a detailed write test.
+#define VERSION "1.2.1-dev"
+#define LOG_PATH "sdmc:/bench/sdbench-dev.log"
+constexpr u64 FixtureSize = 128 * MiB;
+#else
+#define VERSION "1.2.1"
+#define LOG_PATH "sdmc:/bench/sdbench.log"
 constexpr u64 FixtureSize = 512 * MiB;
+#endif
 constexpr u64 MaxChunk = 8 * MiB;
 constexpr int SeqRuns = 3;
 constexpr int SustainedRuns = 4;
@@ -211,6 +219,8 @@ static void RemoveTestFiles() {
         snprintf(p, sizeof(p), "/bench/soak_%02d.bin", i);
         fsFsDeleteFile(sd, p);
     }
+    snprintf(p, sizeof(p), "%s", FILES_DIR);
+    fsFsDeleteDirectoryRecursively(sd, p);
 }
 
 // The test file is written fresh every run, so each run starts from the
@@ -265,7 +275,7 @@ static void PrintRate(const char *kind, u64 chunk, double mbs, double lo, double
     Print("\n");
 }
 
-static void SequentialReads() {
+[[maybe_unused]] static void SequentialReads() {
     Print("Sequential read, median of %d runs, MB/s range in brackets\n", SeqRuns);
     const u64 chunks[] = {8 * MiB, 4 * MiB, 2 * MiB, 1 * MiB, 512 * KiB, 256 * KiB,
                           128 * KiB, 64 * KiB, 16 * KiB, 4 * KiB};
@@ -285,7 +295,7 @@ static void SequentialReads() {
     Print("\n");
 }
 
-static void SustainedRead() {
+[[maybe_unused]] static void SustainedRead() {
     Print("Sustained read, %d x %llu MiB at 1 MiB blocks:\n ", SustainedRuns,
           (unsigned long long)(FixtureSize / MiB));
     double lo = 1e9, hi = 0.0;
@@ -372,7 +382,7 @@ static void VerifyFixture() {
 
 // Writes a new file from empty, as a game install or copy would, and
 // includes the final flush. The 8 MiB file is read back and verified.
-static void SequentialWrites() {
+[[maybe_unused]] static void SequentialWrites() {
     Print("Sequential write to a new file, flush included\n");
     const u64 chunks[] = {8 * MiB, 1 * MiB, 512 * KiB, 64 * KiB, 4 * KiB};
     char p[FS_MAX_PATH] = WRITE_PATH;
@@ -438,7 +448,7 @@ static void SequentialWrites() {
 // Rewrites part of the existing test file with the same pattern, so no
 // clusters are allocated. This is closer to an install, which creates its
 // file at full size first. The file keeps its contents.
-static void OverwriteInPlace() {
+[[maybe_unused]] static void OverwriteInPlace() {
     Print("Sequential overwrite of the existing test file, flush included\n");
     const u64 chunks[] = {8 * MiB, 1 * MiB, 512 * KiB, 64 * KiB, 4 * KiB};
     for (u64 chunk : chunks) {
@@ -504,6 +514,299 @@ static void PrintHeader() {
     Print("Free %.1f GB. MB/s = 10^6 bytes/s.\n\n", free_space / 1e9);
 }
 
+
+#ifdef SDBENCH_DEV
+// ---- Developer write tests -------------------------------------------------
+
+constexpr int MaxCalls = 8192;
+static u64 call_ticks[MaxCalls];
+
+struct WriteResult {
+    double mbs, flush_ms, med_ms, p99_ms, max_ms;
+    bool ok;
+};
+
+static double TicksMs(u64 t) { return Seconds(t) * 1e3; }
+
+// Writes `total` bytes in `chunk` calls at `start_off` of an open file,
+// timing each call and the flush separately.
+static WriteResult TimedWrites(FsFile *file, u64 start_off, u64 chunk, u64 total) {
+    WriteResult r{};
+    Settle();
+    u64 calls = 0, ticks = 0;
+    Result rc = 0;
+    for (u64 off = 0; off < total && R_SUCCEEDED(rc); off += chunk) {
+        if (Stopped())
+            return r;
+        u64 at = start_off + off;
+        if (off % MaxChunk == 0)
+            FillPattern(buffer, at - at % MaxChunk, MaxChunk);
+        u64 begin = armGetSystemTick();
+        rc = fsFileWrite(file, at, buffer + at % MaxChunk, chunk, FsWriteOption_None);
+        u64 t = armGetSystemTick() - begin;
+        ticks += t;
+        if (calls < MaxCalls)
+            call_ticks[calls] = t;
+        ++calls;
+    }
+    if (R_FAILED(rc)) {
+        PrintFsError("write", rc);
+        return r;
+    }
+    u64 begin = armGetSystemTick();
+    rc = fsFileFlush(file);
+    u64 flush = armGetSystemTick() - begin;
+    if (R_FAILED(rc)) {
+        PrintFsError("flush", rc);
+        return r;
+    }
+    u64 n = std::min<u64>(calls, MaxCalls);
+    std::sort(call_ticks, call_ticks + n);
+    r.mbs = (double)total / 1e6 / Seconds(ticks + flush);
+    r.flush_ms = TicksMs(flush);
+    r.med_ms = TicksMs(call_ticks[n / 2]);
+    r.p99_ms = TicksMs(call_ticks[std::min(n - 1, n * 99 / 100)]);
+    r.max_ms = TicksMs(call_ticks[n - 1]);
+    r.ok = true;
+    return r;
+}
+
+static void PrintWrite(const char *kind, u64 chunk, const WriteResult &r) {
+    char label[24];
+    SizeLabel(label, sizeof(label), chunk);
+    Print("%-9s %-8s %7.2f MB/s  call med %6.2f p99 %6.2f max %7.2f ms  flush %6.2f ms\n",
+          kind, label, r.mbs, r.med_ms, r.p99_ms, r.max_ms, r.flush_ms);
+}
+
+static const u64 DevChunks[] = {8 * MiB, 1 * MiB, 256 * KiB, 128 * KiB, 64 * KiB,
+                                32 * KiB, 16 * KiB, 4 * KiB};
+
+static u64 DevTotal(u64 chunk) {
+    // About 2-5 seconds per size at today's speeds.
+    return std::min(64 * MiB, chunk * 1024);
+}
+
+static void DevReads() {
+    Print("Read check, one pass each\n");
+    const u64 chunks[] = {1 * MiB, 512 * KiB, 16 * KiB};
+    for (u64 chunk : chunks) {
+        double r = ReadRun(chunk, std::min(FixtureSize, chunk * 8192));
+        if (r < 0.0)
+            return;
+        PrintRate("Seq read", chunk, r, -1.0, -1.0);
+    }
+    Print("\n");
+}
+
+static bool VerifyFile(const char *path, u64 total) {
+    FsFile file;
+    if (!OpenFile(path, FsOpenMode_Read, &file))
+        return false;
+    u64 bad = 0;
+    for (u64 off = 0; off < total; off += MaxChunk) {
+        u64 n = std::min(MaxChunk, total - off), got = 0;
+        Result rc = fsFileRead(&file, off, buffer, n, FsReadOption_None, &got);
+        if (R_FAILED(rc) || got != n) {
+            PrintFsError("readback", rc);
+            fsFileClose(&file);
+            return false;
+        }
+        bad += CheckPattern(buffer, off, n);
+    }
+    fsFileClose(&file);
+    return bad == 0;
+}
+
+static void DevNewFileWrites() {
+    Print("Write to a new file (allocates clusters), flush included\n");
+    char p[FS_MAX_PATH] = WRITE_PATH;
+    bool all_ok = true;
+    for (u64 chunk : DevChunks) {
+        u64 total = DevTotal(chunk);
+        fsFsDeleteFile(sd, p);
+        if (R_FAILED(fsFsCreateFile(sd, p, 0, 0)))
+            return;
+        FsFile file;
+        if (!OpenFile(WRITE_PATH, FsOpenMode_Write | FsOpenMode_Append, &file))
+            return;
+        WriteResult r = TimedWrites(&file, 0, chunk, total);
+        fsFileClose(&file);
+        if (!r.ok)
+            return;
+        PrintWrite("New file", chunk, r);
+        all_ok &= VerifyFile(WRITE_PATH, total);
+    }
+    fsFsDeleteFile(sd, p);
+    Print("  all new-file data read back: %s\n\n", all_ok ? "OK" : "MISMATCH");
+}
+
+static void DevOverwrites() {
+    Print("Overwrite of the existing test file (no allocation), flush included\n");
+    for (u64 chunk : DevChunks) {
+        FsFile file;
+        if (!OpenFile(FIXTURE_PATH, FsOpenMode_Write, &file))
+            return;
+        WriteResult r = TimedWrites(&file, 0, chunk, DevTotal(chunk));
+        fsFileClose(&file);
+        if (!r.ok)
+            return;
+        PrintWrite("Overwrite", chunk, r);
+    }
+    Print("\n");
+}
+
+// Queue-depth-1 random overwrites inside the test file, like save data.
+static void DevRandomWrites() {
+    Print("Random overwrite, queue depth 1, flush at the end\n");
+    struct { u64 chunk, ops; } tests[] = {{4 * KiB, 1024}, {64 * KiB, 512}};
+    u64 rng = 0x9E3779B97F4A7C15ull;
+    for (auto &t : tests) {
+        FsFile file;
+        if (!OpenFile(FIXTURE_PATH, FsOpenMode_Write, &file))
+            return;
+        Settle();
+        u64 slots = FixtureSize / t.chunk, ticks = 0, done = 0;
+        Result rc = 0;
+        for (; done < t.ops && R_SUCCEEDED(rc); ++done) {
+            if (Stopped()) {
+                fsFileClose(&file);
+                return;
+            }
+            rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+            u64 off = (rng % slots) * t.chunk;
+            FillPattern(buffer, off, t.chunk);
+            u64 begin = armGetSystemTick();
+            rc = fsFileWrite(&file, off, buffer, t.chunk, FsWriteOption_None);
+            u64 dt = armGetSystemTick() - begin;
+            ticks += dt;
+            call_ticks[done] = dt;
+        }
+        u64 begin = armGetSystemTick();
+        if (R_SUCCEEDED(rc))
+            rc = fsFileFlush(&file);
+        u64 flush = armGetSystemTick() - begin;
+        fsFileClose(&file);
+        if (R_FAILED(rc)) {
+            PrintFsError("random write", rc);
+            return;
+        }
+        std::sort(call_ticks, call_ticks + done);
+        double sec = Seconds(ticks + flush);
+        char label[24];
+        SizeLabel(label, sizeof(label), t.chunk);
+        Print("Rand write %-8s %7.2f MB/s %7.0f IOPS  call med %6.2f p99 %6.2f max %7.2f ms  flush %6.2f ms\n",
+              label, (double)(t.chunk * done) / 1e6 / sec, done / sec,
+              TicksMs(call_ticks[done / 2]), TicksMs(call_ticks[done * 99 / 100]),
+              TicksMs(call_ticks[done - 1]), TicksMs(flush));
+    }
+    Print("\n");
+}
+
+// One long write, reported per 64 MiB, to see whether the card slows once
+// its fast write area fills.
+static void DevSustainedWrite() {
+    constexpr u64 Total = 512 * MiB, Segment = 64 * MiB;
+    Print("Sustained write, %llu MiB new file at 8 MiB, MB/s per %llu MiB:\n ",
+          (unsigned long long)(Total / MiB), (unsigned long long)(Segment / MiB));
+    char p[FS_MAX_PATH] = WRITE_PATH;
+    fsFsDeleteFile(sd, p);
+    if (R_FAILED(fsFsCreateFile(sd, p, 0, 0)))
+        return;
+    FsFile file;
+    if (!OpenFile(WRITE_PATH, FsOpenMode_Write | FsOpenMode_Append, &file))
+        return;
+    Settle();
+    double lo = 1e9, hi = 0.0;
+    for (u64 seg = 0; seg < Total; seg += Segment) {
+        u64 ticks = 0;
+        Result rc = 0;
+        for (u64 off = seg; off < seg + Segment && R_SUCCEEDED(rc); off += MaxChunk) {
+            if (Stopped()) {
+                fsFileClose(&file);
+                fsFsDeleteFile(sd, p);
+                return;
+            }
+            FillPattern(buffer, off, MaxChunk);
+            u64 begin = armGetSystemTick();
+            rc = fsFileWrite(&file, off, buffer, MaxChunk, FsWriteOption_None);
+            ticks += armGetSystemTick() - begin;
+        }
+        if (R_FAILED(rc)) {
+            PrintFsError("sustained write", rc);
+            break;
+        }
+        double r = (double)Segment / 1e6 / Seconds(ticks);
+        lo = std::min(lo, r);
+        hi = std::max(hi, r);
+        Print(" %.1f", r);
+    }
+    fsFileFlush(&file);
+    fsFileClose(&file);
+    bool ok = VerifyFile(WRITE_PATH, Total);
+    fsFsDeleteFile(sd, p);
+    Print("\n  min %.1f  max %.1f MB/s, data %s\n\n", lo, hi, ok ? "OK" : "MISMATCH");
+}
+
+// Many small files, as an install or a save backup creates them.
+static void DevSmallFiles() {
+    constexpr int Files = 256;
+    constexpr u64 Size = 64 * KiB;
+    Print("Small files: %d x %llu KiB, create + write + flush each\n", Files,
+          (unsigned long long)(Size / KiB));
+    char dir[FS_MAX_PATH] = FILES_DIR;
+    fsFsDeleteDirectoryRecursively(sd, dir);
+    if (R_FAILED(fsFsCreateDirectory(sd, dir)))
+        return;
+    FillPattern(buffer, 0, Size);
+    Settle();
+    u64 start = armGetSystemTick();
+    int done = 0;
+    for (; done < Files && !Stopped(); ++done) {
+        char p[FS_MAX_PATH];
+        snprintf(p, sizeof(p), FILES_DIR "/f%03d.bin", done);
+        FsFile file;
+        if (R_FAILED(fsFsCreateFile(sd, p, Size, 0)) ||
+            R_FAILED(fsFsOpenFile(sd, p, FsOpenMode_Write, &file)))
+            break;
+        Result rc = fsFileWrite(&file, 0, buffer, Size, FsWriteOption_Flush);
+        fsFileClose(&file);
+        if (R_FAILED(rc))
+            break;
+    }
+    fsFsCommit(sd);
+    double sec = Seconds(armGetSystemTick() - start);
+    if (done)
+        Print("  %d files in %.2f s: %.1f files/s, %.2f MB/s\n\n", done, sec, done / sec,
+              (double)(done * Size) / 1e6 / sec);
+    fsFsDeleteDirectoryRecursively(sd, dir);
+}
+
+static void RunBenchmarks() {
+    char dir[FS_MAX_PATH] = BENCH_DIR;
+    fsFsCreateDirectory(sd, dir);
+    PrintHeader();
+    u64 start = armGetSystemTick();
+    if (!PrepareFixture()) {
+        if (!Stopped())
+            Print("Could not prepare the test file\n\n");
+        return;
+    }
+    Print("Test file written in %.2f s (%.2f MB/s incl. create)\n\n", Seconds(armGetSystemTick() - start),
+          FixtureSize / 1e6 / Seconds(armGetSystemTick() - start));
+    DevReads();
+    if (!Stopped()) RandomReads();
+    if (!Stopped()) DevNewFileWrites();
+    if (!Stopped()) DevOverwrites();
+    if (!Stopped()) DevRandomWrites();
+    if (!Stopped()) VerifyFixture();
+    if (!Stopped()) DevSustainedWrite();
+    if (!Stopped()) DevSmallFiles();
+    if (verify_bytes)
+        Print("Data check: %.1f MiB verified, %llu bad words%s\n", verify_bytes / (double)MiB,
+              (unsigned long long)verify_errors, verify_errors ? "  <-- CORRUPTION" : "");
+    Print("Total time %.1f s\n", Seconds(armGetSystemTick() - start));
+}
+#else
 static void RunBenchmarks() {
     char dir[FS_MAX_PATH] = BENCH_DIR;
     fsFsCreateDirectory(sd, dir);
@@ -524,6 +827,7 @@ static void RunBenchmarks() {
         Print("Data check: %.1f MiB verified, %llu bad words%s\n", verify_bytes / (double)MiB,
               (unsigned long long)verify_errors, verify_errors ? "  <-- CORRUPTION" : "");
 }
+#endif
 
 int main() {
     consoleInit(NULL);

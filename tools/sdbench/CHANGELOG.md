@@ -1,5 +1,10 @@
 # SDBench changelog
 
+## Unreleased
+
+- Dominatorul is credited as an author, first, in the app info and README.
+- `make DEV=1` builds `sdbench-dev.nro`, a quick developer build: a short read check, then detailed write tests with per-call latency, random overwrites, a 512 MiB sustained write and a small-file test. It logs to `/bench/sdbench-dev.log`.
+
 ## 1.2.1
 
 - Each run deletes test files left by earlier runs or older versions,

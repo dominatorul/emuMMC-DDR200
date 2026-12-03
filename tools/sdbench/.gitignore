@@ -43,3 +43,4 @@
 # devkitPro output
 *.nro
 *.nacp
+build-dev

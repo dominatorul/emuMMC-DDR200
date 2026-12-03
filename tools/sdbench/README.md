@@ -46,6 +46,21 @@ Launch it from the Homebrew Menu. Press **+** to stop at any time. Results
 are appended to `/bench/sdbench.log`, with the date, HOS version, card size
 and CID.
 
+## Developer build
+
+`make DEV=1` builds `sdbench-dev.nro` for driver work. It runs in a few
+minutes and logs to `/bench/sdbench-dev.log`:
+
+1. A 128 MiB test file, timed.
+2. A short read check: one pass at 1 MiB, 512 KiB and 16 KiB, plus the
+   random reads.
+3. Writes to a new file and overwrites in place at 8 MiB down to 4 KiB,
+   with the median, 99th percentile and longest call time and the flush
+   time for each size. Every new file is read back.
+4. Random overwrites at 4 KiB and 64 KiB, queue depth 1.
+5. A 512 MiB sustained write, reported per 64 MiB, then verified.
+6. 256 small files of 64 KiB, each created, written and flushed.
+
 ## Building
 
 ```sh
@@ -56,4 +71,4 @@ Requires devkitPro with devkitA64 and libnx.
 
 ## Credits
 
-Souldbminer and Lightos wrote the original SDBench.
+SDBench is by Dominatorul, Souldbminer and Lightos. Souldbminer and Lightos wrote the original version.

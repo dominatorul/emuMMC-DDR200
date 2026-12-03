@@ -41,13 +41,22 @@ include $(DEVKITPRO)/libnx/switch_rules
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
+# make DEV=1 builds sdbench-dev.nro: a short read check and a detailed
+# write test, for driver development.
+ifeq ($(DEV),1)
+TARGET		:=	sdbench-dev
+BUILD		:=	build-dev
+APP_TITLE       :=      SDBench Dev
+DEFINES		+=	-DSDBENCH_DEV
+else
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
+APP_TITLE       :=      SDBench
+endif
 SOURCES		:=	source
 DATA		:=	data
 INCLUDES	:=	include
-APP_TITLE       :=      SDBench
-APP_AUTHOR      :=      Souldbminer, Lightos
+APP_AUTHOR      :=      Dominatorul, Souldbminer, Lightos
 #ROMFS	:=	romfs
 
 #---------------------------------------------------------------------------------
