@@ -1,0 +1,27 @@
+# SDBench changelog
+
+## 1.2.0
+
+- Reads and writes call `fsFileRead` and `fsFileWrite` directly, with 4 KiB
+  aligned buffers. Stdio buffering no longer affects results.
+- Only transfers (and the final write flush) are timed. Opening files and
+  generating test patterns are not.
+- Results are in MB/s (10^6 bytes/s) with MiB/s alongside.
+- Each sequential read size runs three times and reports the median and
+  range. New sizes: 128 KiB, 16 KiB and 4 KiB.
+- New sustained-read test: four passes over 512 MiB.
+- New random-read test at queue depth 1 with 4 KiB, 64 KiB and 512 KiB
+  blocks, reporting MB/s, IOPS and latency.
+- Data integrity checks: a 512 MiB test file with an offset-dependent
+  pattern, a full verify pass, verified random reads and a readback of the
+  8 MiB write. Corruption is reported instead of counted as speed.
+- Writes go to a new file from empty, as an install or copy would.
+- The log starts with the date, HOS version, card size, FS speed mode and
+  CID, and holds up to 32 KiB per run.
+- The old 128 MiB `read_fixture.bin` is replaced by
+  `/bench/fixture_v2.bin` and deleted automatically.
+
+## 1.1.4
+
+- Read tests run first, from 8 MiB down to 64 KiB, followed by a read soak.
+- Press + to stop at any point. The log is saved on exit.
