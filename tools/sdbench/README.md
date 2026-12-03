@@ -44,13 +44,24 @@ when it finishes or is stopped. Only `/bench/sdbench.log` stays.
 
 Launch it from the Homebrew Menu. Press **+** to stop at any time. Results
 are appended to `/bench/sdbench.log`, with the date, HOS version, card size,
-CID, and the card's maker, product name and manufacture date decoded from
-the CID as Hekate shows them, for example:
+CID, the card's maker, product name and manufacture date decoded from the
+CID as Hekate shows them, and the console, clocks, firmware and emuMMC
+build, for example:
 
 ```
 SD 512.7 GB, FS speed mode 3, CID 74A18157F21C3035533846464D531B00
 Card: Samsung (1B) FF8S5, OEM SM, rev 3.0, made 04/2023
+Console: Switch OLED (Aula)
+Clocks: CPU 1785 MHz, GPU 768 MHz, RAM 1600 MHz
+Firmware: Atmosphere 1.12.2, emuMMC partition
+emuMMC driver: emuMMC-DDR200 v1.0.2
+Launched from: title override
 ```
+
+A complete run ends with `Log check: XXXXXXXX`, a code over the run's text
+that the [results page](https://dominatorul.github.io/sdbench-results/)
+checks. Submit the log there unchanged. The recommended test is CPU 1785 MHz
+and RAM 1600 MHz, started through title override.
 
 ## Developer build
 

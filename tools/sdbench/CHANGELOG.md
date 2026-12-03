@@ -1,5 +1,19 @@
 # SDBench changelog
 
+## 1.2.3
+
+- The log header also has the console model (`Console:`), the CPU, GPU and
+  RAM clocks (`Clocks:`), the Atmosphere version and whether emuMMC or
+  sysMMC is running (`Firmware:`), the emuMMC build in
+  `bootloader/sys/emummc.kipm` (`emuMMC driver:`) and whether SDBench was
+  started through title override or the album (`Launched from:`).
+- The emuMMC build is named from the version string emuMMC-DDR200 builds
+  now carry, or from the SHA-256 of a known release (v1.0.0 to v1.0.2, and
+  stock emuMMC from Hekate 6.5.5).
+- A complete run ends with `Log check:`, an FNV-1a code over the run's text.
+  The [results page](https://dominatorul.github.io/sdbench-results/) uses it
+  to accept only complete, unedited logs.
+
 ## 1.2.2
 
 - The log header has a new `Card:` line with the card's maker, product

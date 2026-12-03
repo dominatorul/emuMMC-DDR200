@@ -30,11 +30,11 @@
 constexpr u64 KiB = 1024, MiB = 1024 * KiB;
 #ifdef SDBENCH_DEV
 // Developer build: a short read check, then a detailed write test.
-#define VERSION "1.2.2-dev"
+#define VERSION "1.2.3-dev"
 #define LOG_PATH "sdmc:/bench/sdbench-dev.log"
 constexpr u64 FixtureSize = 128 * MiB;
 #else
-#define VERSION "1.2.2"
+#define VERSION "1.2.3"
 #define LOG_PATH "sdmc:/bench/sdbench.log"
 constexpr u64 FixtureSize = 512 * MiB;
 #endif
@@ -537,6 +537,163 @@ static void PrintCardInfo(const u8 cid[16]) {
           CardVendor(cid[14], oem), cid[14], name, oem, cid[6] >> 4, cid[6] & 0xF, month, year);
 }
 
+// ---- System information ---------------------------------------------------
+
+static const char *ConsoleName(SetSysProductModel model) {
+    switch (model) {
+    case SetSysProductModel_Nx:     return "Switch V1 (Erista)";
+    case SetSysProductModel_Copper: return "Switch V1 dev (Copper)";
+    case SetSysProductModel_Iowa:   return "Switch V2 (Mariko)";
+    case SetSysProductModel_Hoag:   return "Switch Lite (Hoag)";
+    case SetSysProductModel_Calcio: return "Switch V2 dev (Calcio)";
+    case SetSysProductModel_Aula:   return "Switch OLED (Aula)";
+    default:                        return "unknown";
+    }
+}
+
+// Clock rate in MHz, or 0 if it can't be read.
+static unsigned ClockMHz(PcvModuleId id, PcvModule old_id) {
+    u32 hz = 0;
+    if (hosversionAtLeast(8, 0, 0)) {
+        ClkrstSession session;
+        if (R_SUCCEEDED(clkrstOpenSession(&session, id, 3))) {
+            clkrstGetClockRate(&session, &hz);
+            clkrstCloseSession(&session);
+        }
+    } else {
+        pcvGetClockRate(old_id, &hz);
+    }
+    return (hz + 500000) / 1000000;
+}
+
+static void PrintClocks() {
+    bool ok = hosversionAtLeast(8, 0, 0) ? R_SUCCEEDED(clkrstInitialize()) : R_SUCCEEDED(pcvInitialize());
+    unsigned cpu = 0, gpu = 0, ram = 0;
+    if (ok) {
+        cpu = ClockMHz(PcvModuleId_CpuBus, PcvModule_CpuBus);
+        gpu = ClockMHz(PcvModuleId_GPU, PcvModule_GPU);
+        ram = ClockMHz(PcvModuleId_EMC, PcvModule_EMC);
+        if (hosversionAtLeast(8, 0, 0))
+            clkrstExit();
+        else
+            pcvExit();
+    }
+    Print("Clocks: CPU %u MHz, GPU %u MHz, RAM %u MHz\n", cpu, gpu, ram);
+}
+
+// SHA-256 of released emummc.kipm files, for builds made before the KIP
+// carried its own version string.
+struct KnownKip {
+    const char *sha256;
+    const char *name;
+};
+static const KnownKip KnownKips[] = {
+    {"93c15b9b5640aeeda89f9e57d734d63782322e6c56bb86cca31055da096ff4cd", "emuMMC-DDR200 v1.0.0"},
+    {"681a45dbc9561c0675096dd0a8ba1fab261253a38969e23049615de3c9198d53", "emuMMC-DDR200 v1.0.1"},
+    {"ea76a346abc6d484d2773e7cda6cd8b9599e54ac5c92bcb863c05343a2536150", "emuMMC-DDR200 v1.0.2"},
+    {"a0154fcbd43dad6ef5d076e5565ed4a8216686aeab89b3107878f33d33a63d22", "stock emuMMC (Hekate 6.5.5)"},
+};
+
+// Names the emuMMC build Hekate loads: the version string newer
+// emuMMC-DDR200 builds carry, else a known release hash, else the hash.
+static void PrintDriver() {
+    static const char marker[] = "emuMMC-DDR200 v";
+    FILE *f = fopen("sdmc:/bootloader/sys/emummc.kipm", "rb");
+    if (!f) {
+        Print("emuMMC driver: emummc.kipm not found\n");
+        return;
+    }
+    size_t size = fread(buffer, 1, MaxChunk, f);
+    bool whole = feof(f);
+    fclose(f);
+    if (!whole || size == 0) {
+        Print("emuMMC driver: emummc.kipm could not be read\n");
+        return;
+    }
+    const u8 *hit = static_cast<const u8 *>(memmem(buffer, size, marker, sizeof(marker) - 1));
+    if (hit) {
+        char name[64];
+        size_t n = 0;
+        while (n + 1 < sizeof(name) && hit + n < buffer + size && hit[n] >= 0x20 && hit[n] < 0x7F)
+            name[n] = hit[n], ++n;
+        name[n] = 0;
+        Print("emuMMC driver: %s\n", name);
+        return;
+    }
+    u8 digest[SHA256_HASH_SIZE];
+    sha256CalculateHash(digest, buffer, size);
+    char hex[SHA256_HASH_SIZE * 2 + 1];
+    for (int i = 0; i < SHA256_HASH_SIZE; ++i)
+        snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    for (const KnownKip &k : KnownKips) {
+        if (strcmp(hex, k.sha256) == 0) {
+            Print("emuMMC driver: %s\n", k.name);
+            return;
+        }
+    }
+    Print("emuMMC driver: unknown emummc.kipm, SHA-256 %.16s\n", hex);
+}
+
+static void PrintSystemInfo() {
+    SetSysProductModel model = SetSysProductModel_Invalid;
+    if (R_SUCCEEDED(setsysInitialize())) {
+        setsysGetProductModel(&model);
+        setsysExit();
+    }
+    Print("Console: %s\n", ConsoleName(model));
+    PrintClocks();
+
+    // Atmosphere's exosphere answers these spl config items.
+    u64 ams = 0, emummc = 0;
+    bool have_ams = false, have_emummc = false;
+    if (R_SUCCEEDED(splInitialize())) {
+        have_ams = R_SUCCEEDED(splGetConfig(static_cast<SplConfigItem>(65000), &ams));
+        have_emummc = R_SUCCEEDED(splGetConfig(static_cast<SplConfigItem>(65007), &emummc));
+        splExit();
+    }
+    const char *storage = !have_emummc ? "unknown" : emummc == 0 ? "sysMMC" : emummc == 1 ? "emuMMC partition" : "emuMMC file";
+    if (have_ams)
+        Print("Firmware: Atmosphere %u.%u.%u, %s\n", (unsigned)((ams >> 56) & 0xFF),
+              (unsigned)((ams >> 48) & 0xFF), (unsigned)((ams >> 40) & 0xFF), storage);
+    else
+        Print("Firmware: Atmosphere unknown, %s\n", storage);
+    if (have_emummc && emummc == 0)
+        Print("emuMMC driver: not used (sysMMC)\n");
+    else
+        PrintDriver();
+
+    AppletType type = appletGetAppletType();
+    Print("Launched from: %s\n", (type == AppletType_Application || type == AppletType_SystemApplication)
+                                    ? "title override" : "album applet");
+}
+
+// FNV-1a over the run's text, one line at a time with trailing spaces and
+// empty lines left out, so copying the log around doesn't change it. The
+// results page computes the same value to check that a log is complete and
+// unedited.
+static u32 LogCheck(const char *text, size_t size) {
+    u32 h = 2166136261u;
+    size_t start = 0;
+    while (start < size) {
+        size_t end = start;
+        while (end < size && text[end] != '\n')
+            ++end;
+        size_t last = end;
+        while (last > start && (text[last - 1] == ' ' || text[last - 1] == '\t' || text[last - 1] == '\r'))
+            --last;
+        if (last > start) {
+            for (size_t i = start; i < last; ++i) {
+                h ^= static_cast<u8>(text[i]);
+                h *= 16777619u;
+            }
+            h ^= '\n';
+            h *= 16777619u;
+        }
+        start = end + 1;
+    }
+    return h;
+}
+
 static void PrintHeader() {
     time_t now = time(NULL);
     struct tm *t = localtime(&now);
@@ -562,6 +719,7 @@ static void PrintHeader() {
             PrintCardInfo(cid);
         fsDeviceOperatorClose(&op);
     }
+    PrintSystemInfo();
     s64 free_space = 0;
     char root[FS_MAX_PATH] = "/";
     fsFsGetFreeSpace(sd, root, &free_space);
@@ -900,7 +1058,13 @@ int main() {
     }
 
     bool stopped = Stopped();
-    Print(stopped ? "Stopped with +.\n\n" : "Done.\n\n");
+    if (stopped) {
+        Print("Stopped with +.\n\n");
+    } else {
+        Print("Done.\n");
+        u32 check = LogCheck(log_text, log_size);
+        Print("Log check: %08X\n\n", (unsigned)check);
+    }
     printf(SaveLog() ? "Log saved to /bench/sdbench.log\n" : "Could not save /bench/sdbench.log\n");
     if (!stopped)
         printf("Press + to exit.\n");

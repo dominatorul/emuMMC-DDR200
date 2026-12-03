@@ -128,10 +128,11 @@ is also recommended, as well as from the album applet.
 To add your card to the
 [SDBench results page](https://dominatorul.github.io/sdbench-results/),
 [submit your SDBench log there](https://github.com/dominatorul/sdbench-results/issues/new?template=submit.yml)
-with your name, card, Switch model and emuMMC version. It is read
-automatically and shows up on the page within a couple of minutes, grouped
-by card and emuMMC version. SDBench 1.2.2 and newer also log the card's
-maker and model from its CID, as Hekate shows them.
+with just your name. SDBench 1.2.3 and newer log the card (from its CID,
+as Hekate shows it), console model, CPU/GPU/RAM clocks, emuMMC build and
+firmware, and end each run with a log check, so the page reads everything
+from the log and rejects edited ones. The recommended test is CPU 1785 MHz
+and RAM 1600 MHz, through title override.
 
 ## Installing
 
@@ -164,8 +165,10 @@ This produces `emummc.kipm`. Run the host tests with `sh tests/run.sh`
 
 SDBench, the benchmark used for the numbers above, lives in
 [tools/sdbench](tools/sdbench). Build it with `make -C tools/sdbench`; a
-prebuilt `sdbench.nro` is attached to each release. Since 1.2.2 its log also
-names the card's maker and model from the CID, as Hekate does.
+prebuilt `sdbench.nro` is attached to each release. Its log names the card,
+console, clocks and emuMMC build. Each `emummc.kipm` carries its version
+(`git describe`, or `DDR200_VERSION=...` on the make line) so SDBench can
+name it.
 
 See [DDR200.md](DDR200.md) for how the link, recovery, streaming and
 trace work.
