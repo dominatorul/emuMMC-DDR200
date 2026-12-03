@@ -155,6 +155,37 @@ def format_drop(source, target, reason, probes, left, right):
     return f'{RATES[source]} → {RATES[target]}, {detail}, {probes} distinct taps attempted, eye {eye}'
 
 
+STREAM_FLAGS = ((1, 'served'), (2, 'waited'), (4, 'miss'), (8, 'side'), (16, 'restart'),
+                (32, 'issued'), (64, 'skip'), (128, 'no-free-half'))
+
+
+def print_stream_trace(data, gprs, offset):
+    stats = struct.unpack_from('<8Q', data, offset + 8 * 16)
+    restarts, waits, wait_us, unused, full, misses, miss_blocks, side = stats
+    print('Sequential stream')
+    print(f'  large non-adjacent restarts {restarts}, small side reads {side}')
+    print(f'  waits for an in-flight fill {waits}, total {wait_us / 1000:.1f} ms'
+          + (f', average {wait_us / waits:.0f} us' if waits else ''))
+    print(f'  stream misses {misses} ({miss_blocks / 2048:.2f} MiB read directly)')
+    print(f'  fill data never served {unused / 2048:.2f} MiB')
+    print(f'  prefetch skipped because both halves held unread data: {full}')
+
+
+def print_stream_requests(data, gprs, offset):
+    count = gprs[3] >> 48
+    capacity = 44
+    print(f'Last SD hook reads ({min(count, capacity)} of {count})')
+    entries = []
+    for i in range(capacity):
+        entries.append(struct.unpack_from('<Q', data, offset + i * 8)[0])
+    start = count % capacity if count >= capacity else 0
+    for i in range(min(count, capacity)):
+        value = entries[(start + i) % capacity]
+        sector, blocks, flags, wait = value >> 32, (value >> 16) & 0xFFFF, (value >> 8) & 0xFF, value & 0xFF
+        names = ','.join(name for bit, name in STREAM_FLAGS if flags & bit) or '-'
+        print(f'  sector {sector:>10} +{blocks:<5} {names}' + (f', waited {wait * 100} us' if wait else ''))
+
+
 def print_batch_trace(data, offset):
     refused = struct.unpack_from('<8Q', data, offset + 8 * 16)
     print('Batching refusals by request')
@@ -286,7 +317,7 @@ def print_policy_trace(data, gprs):
     if matrix_capacity not in (0, 40):
         raise ValueError('invalid DDR200 trace capacity')
     calibration = gprs[4] >> 32
-    if version == 26 and not matrix_capacity and calibration & 0x80 and \
+    if version in (26, 28) and not matrix_capacity and calibration & 0x80 and \
             (calibration & 0x7F) <= ((calibration >> 8) & 0x7F):
         left, right = calibration & 0x7F, (calibration >> 8) & 0x7F
         # A calibration entry starts from a five- to seven-tap runtime eye.
@@ -375,14 +406,19 @@ def print_policy_trace(data, gprs):
     dma_capacity = 23 if perf_version >= 24 else len(DMA_SAMPLES) + 2 if perf_version >= 22 else 0
     if dma_capacity:
         print_dma_comparison(data, 0x150 + (48 - dma_capacity) * 16, perf_version)
-    if perf_version >= 24:
+    if perf_version == 28:
+        print_stream_trace(data, gprs, 0x150 + (48 - dma_capacity) * 16)
+    elif perf_version >= 24:
         print_batch_trace(data, 0x150 + (48 - dma_capacity) * 16)
     if perf_version >= 25:
         print_lifecycle(data, 0x150 + (48 - dma_capacity) * 16)
     runtime_capacity = 48 - matrix_capacity - dma_capacity
-    if perf_version == 26:
+    if perf_version in (26, 28):
         runtime_capacity -= 22
-        print_wake(data, gprs, 0x150 + runtime_capacity * 16)
+        if perf_version == 26:
+            print_wake(data, gprs, 0x150 + runtime_capacity * 16)
+        else:
+            print_stream_requests(data, gprs, 0x150 + runtime_capacity * 16)
     for title, count, capacity, offset in (
         ('Runtime', gprs[3] & 0xFFFFFFFF, runtime_capacity, 0),
         ('Matrix', gprs[4] >> 32, matrix_capacity, runtime_capacity),
@@ -429,7 +465,7 @@ def decode(path):
     magic, reason, title = struct.unpack_from('<IIQ', data)
     gprs = struct.unpack_from('<32Q', data, 0x10)
     trace_version = gprs[0] & 0xFF
-    if magic != 0x32454641 or gprs[0] >> 8 != 0x44445232303000 or not 6 <= trace_version <= 27:
+    if magic != 0x32454641 or gprs[0] >> 8 != 0x44445232303000 or not 6 <= trace_version <= 28:
         raise ValueError(f'{path} does not contain an emuMMC DDR200 trace')
     if trace_version >= 9 and len(data) < PERF_OFFSET:
         raise ValueError(f'{path} is too short for a GPIO trace')

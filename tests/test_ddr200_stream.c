@@ -90,6 +90,9 @@ void ddr_trace_read_ahead_map(Result r) { assert(!r); }
 void ddr_trace_read_ahead_fill(bool ok) { (void)ok; }
 void ddr_trace_batch_refused(enum DdrBatchRefusal r) { (void)r; }
 void ddr_trace_batch_seq(u32 blocks, bool hit) { (void)blocks; (void)hit; }
+void ddr_trace_stream(enum DdrStreamStat stat, u64 value) { (void)stat; (void)value; }
+void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us)
+{ (void)sector; (void)blocks; (void)flags; (void)wait_us; }
 void ddr_trace_descriptor_mapping(bool unmap, u32 handle, Result result) { (void)unmap; (void)handle; (void)result; }
 void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result) { (void)step; (void)detail; (void)result; }
 void ddr_trace_dma_begin(void) {}

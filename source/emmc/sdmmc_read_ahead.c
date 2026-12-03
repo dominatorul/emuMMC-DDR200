@@ -447,7 +447,7 @@ enum {
     StreamPauseUs = 2000000,
 };
 
-typedef struct { u32 first, blocks; } stream_half_t;
+typedef struct { u32 first, blocks, used; } stream_half_t;
 static struct {
     stream_half_t half[2];
     sdmmc_storage_t *storage;
@@ -459,7 +459,15 @@ static struct {
     u32 run;
     u32 failures;
     u64 paused_until;
+    u64 last_wait_us;
 } stream = {.expect = ~0ull};
+
+static void stream_drop(stream_half_t *half)
+{
+    if (half->blocks > half->used)
+        ddr_trace_stream(DdrStreamUnusedBlocks, half->blocks - half->used);
+    *half = (stream_half_t){0};
+}
 
 static u8 *stream_data(unsigned half)
 {
@@ -473,11 +481,19 @@ void sdmmc_read_ahead_quiesce(void)
     stream.inflight = false;
     sdmmc_storage_t *storage = stream.storage;
     u32 done = 0;
+    u64 wait_start = get_tmr_us();
+    bool running = !(storage->sdmmc->regs->norintsts & (SDHCI_INT_DATA_END | SDHCI_INT_ERROR));
     bool ok = sdmmc_storage_read_finish(storage, &done) && done == StreamHalfBlocks;
     ddr_trace_read_ahead_fill(ok);
     stream_half_t *half = &stream.half[stream.inflight_half];
+    stream.last_wait_us = 0;
+    if (running) {
+        stream.last_wait_us = get_tmr_us() - wait_start;
+        ddr_trace_stream(DdrStreamWaits, 1);
+        ddr_trace_stream(DdrStreamWaitUs, stream.last_wait_us);
+    }
     if (ok) {
-        *half = (stream_half_t){stream.inflight_first, StreamHalfBlocks};
+        *half = (stream_half_t){stream.inflight_first, StreamHalfBlocks, 0};
         /* Count card time, not the idle time before this lock. */
         u64 estimate = (u64)StreamHalfBlocks * 512u / 150u;
         sdmmc_ddr200_count_io(storage, StreamHalfBlocks, MIN(get_tmr_us() - stream.inflight_at, estimate));
@@ -494,7 +510,8 @@ void sdmmc_read_ahead_quiesce(void)
 static void stream_reset(void)
 {
     sdmmc_read_ahead_quiesce();
-    stream.half[0].blocks = stream.half[1].blocks = 0;
+    stream_drop(&stream.half[0]);
+    stream_drop(&stream.half[1]);
     stream.run = 0;
     stream.expect = ~0ull;
 }
@@ -506,7 +523,7 @@ static void stream_invalidate(u32 sector, u32 blocks)
         stream_half_t *half = &stream.half[i];
         if (half->blocks && blocks && (u64)sector + blocks > half->first &&
             sector < (u64)half->first + half->blocks)
-            half->blocks = 0;
+            stream_drop(half);
     }
 }
 
@@ -526,9 +543,12 @@ static bool stream_serve(u32 sector, u32 blocks, u8 *out)
 {
     u32 at = sector, left = blocks;
     while (left) {
-        unsigned index;
-        const stream_half_t *half = stream_lookup(at, &index);
+        unsigned index = 0;
+        const stream_half_t *found = stream_lookup(at, &index);
+        stream_half_t *half = &stream.half[index];
+        (void)found;
         u32 count = MIN(left, half->first + half->blocks - at);
+        half->used += count;
         memcpy(out, stream_data(index) + (at - half->first) * 512u, count * 512u);
         /* Callers may treat this buffer as DMA output. Put the copy in
            memory so a later cache invalidate cannot discard it. */
@@ -543,12 +563,14 @@ static bool stream_serve(u32 sector, u32 blocks, u8 *out)
 
 /* Start the next fill. Halves holding [keep, end) are still being copied
    out by the caller and are never overwritten. */
-static void stream_prefetch(sdmmc_storage_t *storage, Handle das, u32 keep, u32 end)
+static u8 stream_prefetch(sdmmc_storage_t *storage, Handle das, u32 keep, u32 end)
 {
     sdmmc_t *host = storage->sdmmc;
-    if (stream.inflight || read_ahead.fill_failed || get_tmr_us() < stream.paused_until || !storage->ddr.ready ||
+    if (stream.inflight)
+        return DdrStreamFull;
+    if ( read_ahead.fill_failed || get_tmr_us() < stream.paused_until || !storage->ddr.ready ||
         host->handoff_sdma || host->wake_sdma || host->wake_commands || !sdmmc_adma2_supported(host))
-        return;
+        return 0;
 
     /* Skip past data that is already buffered ahead of the reader. */
     u64 fetch = end;
@@ -566,26 +588,31 @@ static void stream_prefetch(sdmmc_storage_t *storage, Handle das, u32 keep, u32 
         fetch = (u64)half->first + half->blocks;
     }
     unsigned target = busy[0] ? 1 : 0;
-    if (busy[target] || fetch + StreamHalfBlocks > storage->sec_cnt)
-        return;
+    if (busy[target]) {
+        ddr_trace_stream(DdrStreamNoFreeHalf, 1);
+        return DdrStreamFull;
+    }
+    if (fetch + StreamHalfBlocks > storage->sec_cnt)
+        return 0;
     if (!sdmmc_ddr200_before_io(storage, fetch, false) || !storage->ddr.ready)
-        return;
+        return 0;
     if (!map_window(&read_ahead.mapping, das, &read_window, sizeof(read_window), Perm_W))
-        return;
+        return 0;
 
-    stream.half[target].blocks = 0;
+    stream_drop(&stream.half[target]);
     stream.storage = storage;
     if (!sdmmc_storage_read_issue(storage, fetch, StreamHalfBlocks, stream_data(target))) {
         ddr_trace_read_ahead_fill(false);
         stream.paused_until = get_tmr_us() + StreamPauseUs;
         if (++stream.failures >= StreamFailureLimit)
             read_ahead.fill_failed = true;
-        return;
+        return 0;
     }
     stream.inflight = true;
     stream.inflight_half = target;
     stream.inflight_first = fetch;
     stream.inflight_at = get_tmr_us();
+    return DdrStreamIssued;
 }
 
 static bool stream_covered(u32 sector, u32 blocks)
@@ -625,29 +652,50 @@ int sdmmc_stream_read(sdmmc_storage_t *storage, Handle das, u32 sector, u32 bloc
         sector < (u64)stream.inflight_first + StreamHalfBlocks;
     bool near = stream.expect != ~0ull && sector >= stream.expect &&
         sector - stream.expect < StreamHalfBlocks;
+    u8 flags = 0;
     if (near || inflight_hit || stream_covered(sector, blocks)) {
+        if (near && sector != stream.expect)
+            flags |= DdrStreamSkip;
         stream.run = MIN(stream.run + blocks, StreamRunIn);
         stream.expect = MAX(stream.expect == ~0ull ? 0 : stream.expect, end);
     } else if (blocks >= StreamMinRequest) {
+        flags |= DdrStreamRestart;
+        ddr_trace_stream(DdrStreamRestarts, 1);
         stream.run = 0;
         stream.expect = end;
+    } else {
+        flags |= DdrStreamSide;
+        ddr_trace_stream(DdrStreamSideReads, 1);
     }
 
     bool streaming = stream.run >= StreamRunIn && blocks >= StreamMinRequest &&
         stream.expect == end;
+    stream.last_wait_us = 0;
+    bool ok;
     if (!stream_covered(sector, blocks)) {
+        bool was_inflight = stream.inflight;
         sdmmc_read_ahead_quiesce();
+        if (was_inflight && stream.last_wait_us)
+            flags |= DdrStreamWaited;
         if (!stream_covered(sector, blocks)) {
-            bool ok = sdmmc_storage_read(storage, sector, blocks, out);
+            if (!(flags & DdrStreamSide)) {
+                flags |= DdrStreamMiss;
+                ddr_trace_stream(DdrStreamMisses, 1);
+                ddr_trace_stream(DdrStreamMissBlocks, blocks);
+            }
+            ok = sdmmc_storage_read(storage, sector, blocks, out);
             if (ok && streaming)
-                stream_prefetch(storage, das, sector, sector + blocks);
+                flags |= stream_prefetch(storage, das, sector, sector + blocks);
+            ddr_trace_stream_request(sector, blocks, flags, stream.last_wait_us);
             return ok;
         }
     }
     /* Keep the card busy: start the next fill before copying out. */
     if (streaming)
-        stream_prefetch(storage, das, sector, sector + blocks);
-    return stream_serve(sector, blocks, out);
+        flags |= stream_prefetch(storage, das, sector, sector + blocks);
+    ok = stream_serve(sector, blocks, out);
+    ddr_trace_stream_request(sector, blocks, flags | DdrStreamServed, stream.last_wait_us);
+    return ok;
 }
 #endif
 

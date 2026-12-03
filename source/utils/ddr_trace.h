@@ -66,6 +66,14 @@ void ddr_trace_dll_result(unsigned status);
 void ddr_trace_descriptor_mapping(bool unmap, u32 das, Result result);
 void ddr_trace_batch_refused(enum DdrBatchRefusal reason);
 void ddr_trace_batch_seq(u32 blocks, bool served);
+#ifdef EMUMMC_DDR200_STREAM
+enum DdrStreamStat { DdrStreamRestarts, DdrStreamWaits, DdrStreamWaitUs, DdrStreamUnusedBlocks,
+    DdrStreamNoFreeHalf, DdrStreamMisses, DdrStreamMissBlocks, DdrStreamSideReads, DdrStreamStats };
+enum DdrStreamFlag { DdrStreamServed = 1, DdrStreamWaited = 2, DdrStreamMiss = 4, DdrStreamSide = 8,
+    DdrStreamRestart = 16, DdrStreamIssued = 32, DdrStreamSkip = 64, DdrStreamFull = 128 };
+void ddr_trace_stream(enum DdrStreamStat stat, u64 value);
+void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us);
+#endif
 void ddr_trace_clock_drop(enum DdrRate from, enum DdrRate to, enum DdrDropReason reason,
     u8 probes, ddr_eye_t eye);
 void ddr_trace_pad_recalibration(ddr_eye_t before, ddr_eye_t after, bool used_fallback);

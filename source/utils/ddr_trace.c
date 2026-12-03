@@ -38,8 +38,37 @@ static sweep_event_t history[HistoryCount];
 #ifdef EMUMMC_DDR200_ADMA_PROBE
 static _Atomic u32 wake_events;
 static _Atomic u32 first_wake_failure;
+#ifdef EMUMMC_DDR200_STREAM
+/* Stream builds use the wake history slots for the last 44 SD reads. */
+static _Atomic u32 stream_requests;
+void ddr_trace_stream_request(u32 sector, u32 blocks, u8 flags, u64 wait_us)
+{
+    unsigned index = stream_requests++ % (WakeCount * 2);
+    sweep_event_t *entry = &history[RuntimeCount + index / 2];
+    u64 value = ((u64)sector << 32) | ((u64)MIN(blocks, 0xffffu) << 16) | ((u64)flags << 8) |
+        MIN(wait_us / 100, 255u);
+    if (index & 1)
+        entry->settings = value;
+    else
+        entry->timing = value;
+}
+
+void ddr_trace_stream(enum DdrStreamStat stat, u64 value)
+{
+    sweep_event_t *slot = &history[HistoryCount - DmaCount + DdrDmaRefusals + stat / 2];
+    if (stat & 1)
+        slot->settings += value;
+    else
+        slot->timing += value;
+}
+#endif
+
 void ddr_trace_wake(enum DdrWakeStep step, u32 detail, u32 result)
 {
+#ifdef EMUMMC_DDR200_STREAM
+    (void)step; (void)detail; (void)result;
+    return;
+#endif
     if (step == WakeSuspend)
         first_wake_failure = 0;
     if (step == WakeFirstFailure && first_wake_failure)
@@ -470,6 +499,8 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
     ctx->report_identifier = get_tmr_us();
 #if defined(EMUMMC_DDR200_DLL_DIAG)
     ctx->gprs[0] = ctx->error_desc == 0xdd200066u ? 0x444452323030001aull : 0x444452323030001bull;
+#elif defined(EMUMMC_DDR200_STREAM)
+    ctx->gprs[0] = 0x444452323030001cull;
 #elif defined(EMUMMC_DDR200_ADMA_PROBE)
     ctx->gprs[0] = 0x444452323030001aull;
 #elif defined(EMUMMC_DDR200_COUNTED_READS)
@@ -543,7 +574,11 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
     data[HistoryCount - DmaCount + DdrDmaStats][1] = io_errors;
 #endif
 #ifdef EMUMMC_DDR200_ADMA_PROBE
+#ifdef EMUMMC_DDR200_STREAM
+    ctx->gprs[3] |= (u64)MIN(stream_requests, 0xffffu) << 48;
+#else
     ctx->gprs[3] |= (u64)MIN(wake_events, 0xffffu) << 48;
+#endif
     ctx->gprs[13] |= (u64)MIN(first_wake_failure, 0xffffu) << 48;
 #endif
 #ifdef EMUMMC_DDR200_DLL_DIAG
