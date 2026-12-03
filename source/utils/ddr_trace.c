@@ -258,10 +258,21 @@ void ddr_trace_card(const u8 *status, bool selected)
 
 #ifdef EMUMMC_DDR200_COUNTED_WRITES
 static _Atomic u32 write_cmds, small_write_cmds, counted_writes, counted_write_flags;
+static _Atomic u32 skipped_unsupported, skipped_other;
 
+/* A write that skipped CMD23 counts as unsupported if the card or host
+   lacked it at that moment, as disabled if an earlier CMD23 write failed,
+   and as other (wake commands) otherwise. The flags kept are from the
+   last unsupported write if there was one, marked with bit 9. */
 void ddr_trace_write_cmd(u32 blocks, u32 flags, bool counted, bool disabled)
 {
-    counted_write_flags = flags | ((u32)disabled << 8);
+    bool unsupported = (flags & 0xc0) != 0xc0 || (flags & 0x3f) < 2;
+    if (!counted && blocks && unsupported) {
+        ++skipped_unsupported;
+        counted_write_flags = flags | ((u32)disabled << 8) | 0x200;
+    } else if (!(counted_write_flags & 0x200)) {
+        counted_write_flags = flags | ((u32)disabled << 8);
+    }
     if (!blocks)
         return;
     ++write_cmds;
@@ -269,6 +280,8 @@ void ddr_trace_write_cmd(u32 blocks, u32 flags, bool counted, bool disabled)
         ++small_write_cmds;
     if (counted)
         ++counted_writes;
+    else if (!unsupported && !disabled)
+        ++skipped_other;
 }
 #endif
 
@@ -508,7 +521,7 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
 #if defined(EMUMMC_DDR200_DLL_DIAG)
     ctx->gprs[0] = ctx->error_desc == 0xdd200066u ? 0x444452323030001aull : 0x444452323030001bull;
 #elif defined(EMUMMC_DDR200_STREAM)
-    ctx->gprs[0] = 0x444452323030001dull;
+    ctx->gprs[0] = 0x444452323030001eull;
 #elif defined(EMUMMC_DDR200_ADMA_PROBE)
     ctx->gprs[0] = 0x444452323030001aull;
 #elif defined(EMUMMC_DDR200_READ_AHEAD)
@@ -565,8 +578,10 @@ void ddr_trace_report(atmosphere_fatal_error_ctx *ctx)
 #endif
 #ifdef EMUMMC_DDR200_COUNTED_WRITES
     /* pc and module_base are otherwise unused in these reports. */
-    ctx->pc = ((u64)write_cmds << 32) | small_write_cmds;
-    ctx->module_base = ((u64)counted_writes << 32) | counted_write_flags;
+    ctx->pc = ((u64)write_cmds << 32) | counted_writes;
+    ctx->module_base = ((u64)MIN(small_write_cmds, 0xffffu) << 48) |
+        ((u64)MIN(skipped_unsupported, 0xffffu) << 32) |
+        ((u64)MIN(skipped_other, 0xffffu) << 16) | (counted_write_flags & 0xffff);
 #endif
     ctx->afsr0 = native_before >> 16;
     ctx->afsr1 = native_after >> 16;

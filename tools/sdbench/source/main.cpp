@@ -21,7 +21,7 @@
 #include <cstring>
 #include <ctime>
 
-#define VERSION "1.2.0"
+#define VERSION "1.2.1"
 #define BENCH_DIR "/bench"
 #define FIXTURE_PATH "/bench/fixture_v2.bin"
 #define WRITE_PATH "/bench/write_test.bin"
@@ -196,15 +196,29 @@ static bool FixtureValid() {
     return ok;
 }
 
-static bool PrepareFixture() {
-    char old_path[FS_MAX_PATH] = OLD_FIXTURE_PATH;
-    fsFsDeleteFile(sd, old_path);
-    if (FixtureValid())
-        return true;
+// Test files from this and older versions. Removed before each run, so a
+// stopped or crashed run never leaves stale data behind, and again at
+// the end.
+static void RemoveTestFiles() {
+    const char *paths[] = {FIXTURE_PATH, WRITE_PATH, OLD_FIXTURE_PATH,
+                           "/bench/read_fixture.tmp", "/bench/temporary.bin"};
+    char p[FS_MAX_PATH];
+    for (const char *path : paths) {
+        snprintf(p, sizeof(p), "%s", path);
+        fsFsDeleteFile(sd, p);
+    }
+    for (int i = 0; i < 16; ++i) {
+        snprintf(p, sizeof(p), "/bench/soak_%02d.bin", i);
+        fsFsDeleteFile(sd, p);
+    }
+}
 
-    Print("Writing the %llu MiB test file (once)...\n", (unsigned long long)(FixtureSize / MiB));
+// The test file is written fresh every run, so each run starts from the
+// same state and never reads a file left by another version.
+static bool PrepareFixture() {
+    RemoveTestFiles();
+    Print("Writing a fresh %llu MiB test file...\n", (unsigned long long)(FixtureSize / MiB));
     char p[FS_MAX_PATH] = FIXTURE_PATH;
-    fsFsDeleteFile(sd, p);
     Result rc = fsFsCreateFile(sd, p, FixtureSize, 0);
     if (R_FAILED(rc)) {
         PrintFsError("create test file", rc);
@@ -235,6 +249,10 @@ static bool PrepareFixture() {
         return false;
     }
     fsFsCommit(sd);
+    if (!FixtureValid()) {
+        Print("The test file did not read back correctly\n");
+        return false;
+    }
     return true;
 }
 
@@ -417,6 +435,46 @@ static void SequentialWrites() {
     Print("\n");
 }
 
+// Rewrites part of the existing test file with the same pattern, so no
+// clusters are allocated. This is closer to an install, which creates its
+// file at full size first. The file keeps its contents.
+static void OverwriteInPlace() {
+    Print("Sequential overwrite of the existing test file, flush included\n");
+    const u64 chunks[] = {8 * MiB, 1 * MiB, 512 * KiB, 64 * KiB, 4 * KiB};
+    for (u64 chunk : chunks) {
+        u64 total = std::min(256 * MiB, chunk * 4096);
+        FsFile file;
+        if (!OpenFile(FIXTURE_PATH, FsOpenMode_Write, &file))
+            return;
+        Settle();
+        Result rc = 0;
+        u64 ticks = 0;
+        for (u64 off = 0; off < total && R_SUCCEEDED(rc); off += chunk) {
+            if (Stopped()) {
+                fsFileClose(&file);
+                return;
+            }
+            if (off % MaxChunk == 0)
+                FillPattern(buffer, off, MaxChunk);
+            u64 start = armGetSystemTick();
+            rc = fsFileWrite(&file, off, buffer + off % MaxChunk, chunk, FsWriteOption_None);
+            ticks += armGetSystemTick() - start;
+        }
+        if (R_SUCCEEDED(rc)) {
+            u64 start = armGetSystemTick();
+            rc = fsFileFlush(&file);
+            ticks += armGetSystemTick() - start;
+        }
+        fsFileClose(&file);
+        if (R_FAILED(rc)) {
+            PrintFsError("overwrite", rc);
+            return;
+        }
+        PrintRate("Overwrite", chunk, (double)total / 1e6 / Seconds(ticks), -1.0, -1.0);
+    }
+    Print("\n");
+}
+
 static void PrintHeader() {
     time_t now = time(NULL);
     struct tm *t = localtime(&now);
@@ -460,6 +518,8 @@ static void RunBenchmarks() {
     if (!Stopped()) RandomReads();
     if (!Stopped()) VerifyFixture();
     if (!Stopped()) SequentialWrites();
+    if (!Stopped()) OverwriteInPlace();
+    if (!Stopped()) VerifyFixture();
     if (verify_bytes)
         Print("Data check: %.1f MiB verified, %llu bad words%s\n", verify_bytes / (double)MiB,
               (unsigned long long)verify_errors, verify_errors ? "  <-- CORRUPTION" : "");
@@ -482,8 +542,10 @@ int main() {
     buffer = static_cast<u8 *>(aligned_alloc(0x1000, MaxChunk));
     if (!sd || !buffer)
         Print("No SD file system or no memory for the %llu MiB buffer\n", (unsigned long long)(MaxChunk / MiB));
-    else
+    else {
         RunBenchmarks();
+        RemoveTestFiles();
+    }
 
     bool stopped = Stopped();
     Print(stopped ? "Stopped with +.\n\n" : "Done.\n\n");

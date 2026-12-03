@@ -17,6 +17,9 @@ accuracy and data integrity before speed. See [CHANGELOG.md](CHANGELOG.md).
 5. **Sequential write** to a new file at 8 MiB, 1 MiB, 512 KiB, 64 KiB and
    4 KiB blocks, including the final flush. The 8 MiB file is read back
    and verified.
+6. **Overwrite in place** of the existing test file with the same sizes. No
+   space is allocated, as with an install that creates its file at full
+   size first. The whole file is verified again afterwards.
 
 ## How it keeps results accurate
 
@@ -33,8 +36,9 @@ accuracy and data integrity before speed. See [CHANGELOG.md](CHANGELOG.md).
 - **MB/s** is decimal (10^6 bytes/s), the unit SD card vendors use.
   **MiB/s** is shown next to it.
 
-The first run writes the 512 MiB test file once. Later runs reuse it after
-checking it. The old `/bench/read_fixture.bin` is deleted.
+Each run deletes test files left by earlier runs or older versions,
+writes a fresh 512 MiB test file, checks it, and deletes every test file
+when it finishes or is stopped. Only `/bench/sdbench.log` stays.
 
 ## Using it
 
