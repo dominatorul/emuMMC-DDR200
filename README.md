@@ -10,21 +10,32 @@ to about 100 MB/s. This fork reads at about **148 MB/s** on a supported card.
 
 ## Performance
 
-Measured on v1.0.1 with [SDBench 1.2.1](tools/sdbench) on a Samsung PRO Plus
-512 GB, HOS 21.2.0. MB/s means 10^6 bytes per second.
+Measured with [SDBench 1.2.1](tools/sdbench) on a Samsung PRO Plus 512 GB,
+HOS 21.2.0. MB/s means 10^6 bytes per second.
 
-| Test | Result |
-| --- | ---: |
-| Sequential read, 8 MiB to 64 KiB blocks | 145.9–148.0 MB/s |
-| Sequential read, 16 KiB blocks | 141.2 MB/s |
-| Sequential read, 4 KiB blocks | 47.6 MB/s |
-| Sustained read, 4 × 512 MiB at 1 MiB | 147.8–147.9 MB/s |
-| Random read, 512 KiB, queue depth 1 | 128.0 MB/s |
-| Random read, 64 KiB, queue depth 1 | 75.2 MB/s |
-| Random read, 4 KiB, queue depth 1 | 1,986 IOPS |
-| Sequential write to a new file, 8 MiB | 27.2 MB/s |
-| Overwrite in place, 512 KiB | 27.7 MB/s |
-| Data verified during the run | 1,680 MiB, 0 errors |
+| Test | v1.0.1 | v1.0.2 |
+| --- | ---: | ---: |
+| Sequential read, 8 MiB | 147.8 MB/s | 147.7 MB/s |
+| Sequential read, 2 MiB to 64 KiB blocks | 145.9–147.9 MB/s | 140.6–141.0 MB/s\* |
+| Sequential read, 16 KiB blocks | 141.2 MB/s | 134.8 MB/s\* |
+| Sequential read, 4 KiB blocks | 47.6 MB/s | 45.6 MB/s |
+| Sustained read, 4 × 512 MiB at 1 MiB | 147.8–147.9 MB/s | 141.0–141.2 MB/s\* |
+| Random read, 512 KiB, queue depth 1 | 128.0 MB/s | 123.5 MB/s |
+| Random read, 4 KiB, queue depth 1 | 1,986 IOPS | 1,761 IOPS |
+| Write to a new file, 8 MiB | 27.2 MB/s | 26.9 MB/s |
+| **Write to a new file, 4 KiB** | 0.72 MB/s | **1.01 MB/s** |
+| Overwrite in place, 512 KiB | 27.7 MB/s | 27.6 MB/s |
+| **Overwrite in place, 4 KiB** | 1.09 MB/s | **1.95 MB/s** |
+| Data verified during the run | 1,680 MiB, 0 errors | 1,680 MiB, 0 errors |
+
+\* Sequential reads on this card measure either about 148 or about
+141 MB/s, sometimes changing in the middle of a run, on builds with and
+without the v1.0.2 changes. The card probably reads a freshly written test
+file faster than one it has had time to move internally. The v1.0.2 run
+changed speed after its first test.
+
+Small writes now match or beat Nintendo's own driver, measured with stock
+emuMMC: 1.79 MB/s for 4 KiB overwrites and 1.01 MB/s for a new file.
 
 The card limits sequential reads. The driver keeps a card read running
 behind every Horizon read, so the card never waits for Horizon.
@@ -63,13 +74,16 @@ they don't run DDR200 on the Switch.
 - **Background read streaming.** Horizon never asks for more than 512 KiB
   at a time, and the card waits about 0.5 ms before each command. The
   driver recognises sequential readers (up to four at once, so metadata
-  reads don't break a game's data stream) and keeps the next 2 MiB card
-  read running while Horizon copies out the previous one.
+  reads don't break a game's data stream) and keeps the next 1 MiB card
+  read running while Horizon copies out the previous one. It pauses while
+  Horizon writes next to the data it reads, so small writes never wait
+  behind a background read.
 - **SD card write cache.** SD 6.0 cards (all A2 cards) can take writes
   into their own RAM. The driver turns the cache on and flushes it after
   every write to the emuMMC NAND image, 100–200 ms after the last SD
   write, and before sleep. A hard power cut can lose SD writes from the
-  last 200 ms; emuMMC system and save data is always flushed first.
+  last 200 ms; emuMMC system and save data is always flushed first. Cards
+  that list no cache, such as the Samsung PRO Plus tested, are left alone.
 - Sleep and wake support. The link is handed back at SDR104 before sleep
   and returned to DDR200 after wake.
 - A diagnostic trace. Hold **VOL+ and VOL−** for three seconds, then
